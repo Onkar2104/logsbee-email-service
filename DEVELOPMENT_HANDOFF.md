@@ -1340,55 +1340,64 @@ Begin development now.
 
 ---
 
+
+---
+
 # Progress checkpoint
 
 ## Current state
-- Current phase: Phase 1 — Project initialization complete.
-- Current subtask: Phase 2 — Database models, service-client authentication, and typed API foundations.
-- Git branch: `feature/email-service`, created from clean `main`.
-- Recent commit before implementation: `8d484d0 Initial commit`.
-- Working tree: Phase 1 implementation files are uncommitted and ready for checkpoint commit; `.venv` is ignored.
-- Python: 3.12.10. Virtual environment: `.venv`; use `.\.venv\Scripts\python.exe` explicitly in PowerShell.
-- Dependencies installed in `.venv` from `requirements-dev.txt`.
-- PostgreSQL has not been started; no database migrations exist yet.
+- Current phase: Phase 2 — Database and authentication (core implemented; phase not complete).
+- Current subtask: Finish service-client/key registration tooling and close remaining Phase 2 requirements.
+- Git branch: `feature/email-service`, branched from clean `main`.
+- Recent commits: `202dcca Initialize email service application foundation`; initial commit `8d484d0`.
+- Working tree: Phase 2 implementation changes are pending a verified checkpoint commit.
+- Python 3.12.10 virtual environment: `.venv`; use `.\.venv\Scripts\python.exe` and matching executable scripts.
+- Dependencies installed into `.venv` via `requirements-dev.txt`.
+- No database server is running or configured for integration checks.
 
-## Phase 1 completed
-- Added Python package layout, environment sample, runtime and development dependency manifests, Ruff, mypy, pytest configuration, and `.gitignore`.
-- Added Pydantic Settings, FastAPI app factory, typed `/health` and `/ready` endpoints, SQLAlchemy async engine/session setup, and initial async Alembic environment.
-- Added optional local PostgreSQL and Mailpit services in `docker-compose.yml`.
-- Added README setup/API start instructions.
-- Created `.venv` with Python 3.12.10 and verified interpreter and pip paths.
+## Phase 1 — completed
+- FastAPI app factory, Pydantic settings, typed `/health` and `/ready` endpoints.
+- Async SQLAlchemy engine/session, async Alembic environment and base metadata.
+- Optional local PostgreSQL and Mailpit compose services; `.env.example`, package/test/tool setup, README quick start.
+- Verified `.venv` interpreter and pip are Python 3.12.
+- Phase 1 checks: pytest 2 passed; Ruff passed; mypy passed. No PostgreSQL connection test.
 
-## Verification results
-- `.\.venv\Scripts\python.exe -m pytest -q`: 2 passed. One upstream Starlette warning notes the `httpx` integration deprecation.
-- `.\.venv\Scripts\ruff.exe check .`: passed.
-- `.\.venv\Scripts\mypy.exe app main.py`: passed (10 source files).
-- `.\.venv\Scripts\alembic.exe -c alembic.ini history`: completed with no revisions, as expected before Phase 2 migrations.
-- PostgreSQL integration and actual server startup have not been verified; no PostgreSQL instance is configured or running.
+## Phase 2 — implemented so far
+- SQLAlchemy `service_clients` and `service_public_keys` models with UUID IDs, UTC-aware timestamps, unique issuer/service/key IDs, key foreign key, active and revocation fields, and product/permission allowlists.
+- Alembic revision `0001_service_credentials` creates the two tables without touching existing data.
+- Strict RS256 token verification checks `kid`, signature, issuer, audience, subject, expiry, issued-at, not-before when present, authorized product, permission types and scope allowlist.
+- FastAPI bearer dependency resolves a local public key and checks client/key activation; permission dependency helper is available.
+- Tests generate ephemeral RSA credentials and cover a valid token, unauthorized product, inactive client, and expired token.
+- Phase 2 verification: pytest 6 passed; Ruff passed; mypy passed (17 source files); `alembic heads` reports `0001_service_credentials`; `alembic upgrade head --sql` emitted the expected PostgreSQL DDL without a database connection.
 
-## Repository structure and key files
-- `app/main.py`, `main.py`: application factory and ASGI entry point.
-- `app/api/health.py`: health and readiness endpoints.
-- `app/core/settings.py`: validated environment settings.
-- `app/database/base.py`, `app/database/session.py`: SQLAlchemy metadata and async sessions.
-- `alembic.ini`, `alembic/env.py`: async migration configuration.
-- `tests/test_health.py`: Phase 1 API tests.
-- `.env.example`, `docker-compose.yml`, `requirements*.txt`, `pyproject.toml`, `README.md`.
+## Phase 2 — remaining
+- Local CLI for service client/key registration and test JWT generation.
+- Public-key caching/rotation validation and configurable token lifetime; database activation/revocation management commands.
+- Typed API error foundation needs integration into request flows and tests.
+- Live PostgreSQL migration application not verified because PostgreSQL/Docker availability is unknown.
 
-## Security and environment state
-- `.env` and local env files are ignored; `.env.example` has placeholders only.
-- No private keys, credentials, production service configuration, or other LogsBee repositories were changed.
-- Branch is not merged and no production deployment occurred.
+## Phase 3–9
+Not started. Provider adapters, queue/worker, templates and email APIs, encryption/retention, metrics/performance, CI and complete README remain pending. Continue automatically through the approved requirements in this file.
 
-## Known issues, blockers, deviations
-- Live PostgreSQL is not running, so database connectivity, migration application, LISTEN/NOTIFY, and queue execution remain unverified.
-- Docker availability has not been checked.
-- No service client or JWT implementation exists yet.
-- README explicitly identifies current implementation as phased and is not yet complete documentation.
+## Key files
+- `app/core/settings.py`: settings.
+- `app/database/base.py`, `app/database/session.py`: database foundation.
+- `app/models/service_client.py`, `app/models/service_public_key.py`: client/key models.
+- `app/services/service_authentication.py`, `app/api/authentication.py`: JWT validation and FastAPI auth dependency.
+- `alembic/versions/0001_add_service_client_credentials.py`: first migration.
+- `tests/test_service_authentication.py`: generated-key token tests.
+- `DEVELOPMENT_HANDOFF.md`: this entire file contains the verbatim approved request followed by this progress section.
 
-## Exact next task
-Begin Phase 2 by implementing SQLAlchemy models and the first non-destructive Alembic migration for service clients and service public keys; then implement RS256 token verification, scoped product authorization, and typed API error responses. Add automated tests using temporary/generated RSA keys and mocked database dependencies. Run pytest, Ruff, and mypy before updating this checkpoint.
+## Security, constraints, and known issues
+- `.env`, local env files, `*.pem`, and `*.key` are ignored. No secrets or real tokens were added.
+- Token verification is local and currently queries the database for each request; public-key cache is not implemented.
+- Exactly-once delivery and provider integration are not implemented yet.
+- No other LogsBee repository was modified. No deployment or merge occurred.
+- The current README is only a phased quick start and is not the final required documentation.
+- Pytest reports one upstream Starlette/httpx deprecation warning; all checks otherwise pass.
 
-## Resuming
-Read the complete approved requirements at the beginning of this file before edits. Verify branch and `git status` first. Preserve any existing work and use the `.venv` interpreter explicitly. Continue from Phase 2 as described above and the continuation prompt in Section 28.4.
+## Next implementation task
+Complete Phase 2 registration and test-token commands, API error response schemas, safe public-key cache/rotation behavior, and tests for required/invalid claims and permission rejection. Then rerun pytest, Ruff, mypy, and Alembic offline SQL generation. Update this checkpoint and commit verified phase work before moving to Phase 3.
 
+## Resume instructions
+Read all approved requirements above before editing. Verify branch/status/commit and preserve uncommitted changes. Use `.venv` explicitly. Continue from the exact next task above and proceed phase by phase. If another conversation is needed, use the exact continuation prompt from Section 28.4.

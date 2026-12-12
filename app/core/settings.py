@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     email_worker_concurrency: int = Field(default=5, ge=1, le=100)
     email_max_retries: int = Field(default=3, ge=0, le=20)
     email_default_page_size: int = Field(default=10, ge=1, le=100)
+    service_token_clock_tolerance_seconds: int = Field(default=30, ge=0, le=300)
+    service_token_default_lifetime_seconds: int = Field(default=300, ge=60, le=3600)
     email_allowed_recipient_domains: list[str] = Field(default_factory=list)
     smtp_host: str = "localhost"
     smtp_port: int = Field(default=1025, ge=1, le=65535)
