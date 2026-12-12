@@ -13,6 +13,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.observability import STAGE_DURATION
 from app.core.payload_encryption import PayloadEncryption
 from app.models.email_queue import (
     PENDING_EMAIL_STATUSES,
@@ -121,11 +122,12 @@ class EmailQueue:
                 .returning(QueuedEmail)
                 .cte("inserted_email")
             )
-            created: QueuedEmail | None = await session.scalar(
-                select(QueuedEmail).from_statement(
-                    select(inserted, func.pg_notify(QUEUE_CHANNEL, ""))
+            with STAGE_DURATION.labels("queue_insert_statement").time():
+                created: QueuedEmail | None = await session.scalar(
+                    select(QueuedEmail).from_statement(
+                        select(inserted, func.pg_notify(QUEUE_CHANNEL, ""))
+                    )
                 )
-            )
             if created is not None:
                 return created
         existing = await session.scalar(select(QueuedEmail).where(*identity))

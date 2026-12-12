@@ -186,7 +186,8 @@ async def enqueue_emails(
         ) from None
     except ValueError:
         raise HTTPException(status_code=422, detail="Email delivery schedule is invalid") from None
-    await database.commit()
+    with STAGE_DURATION.labels("queue_transaction_commit").time():
+        await database.commit()
     STAGE_DURATION.labels("queue_insertion").observe(perf_counter() - started)
     return emails
 

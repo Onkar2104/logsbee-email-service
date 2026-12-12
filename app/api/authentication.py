@@ -75,12 +75,13 @@ async def authenticate_service(
     )
     try:
         settings = get_settings()
-        identity = verify_service_token(
-            credentials.credentials,
-            credential,
-            clock_tolerance_seconds=settings.service_token_clock_tolerance_seconds,
-            maximum_lifetime_seconds=settings.service_token_default_lifetime_seconds,
-        )
+        with STAGE_DURATION.labels("token_verification").time():
+            identity = verify_service_token(
+                credentials.credentials,
+                credential,
+                clock_tolerance_seconds=settings.service_token_clock_tolerance_seconds,
+                maximum_lifetime_seconds=settings.service_token_default_lifetime_seconds,
+            )
     except PermissionError as error:
         if isinstance(error.__cause__, jwt.ExpiredSignatureError):
             raise HTTPException(status_code=401, detail="Service token has expired") from None
@@ -107,8 +108,10 @@ async def consume_request_allowance(database_session: AsyncSession, client_id: U
         )
         .returning(counter.request_count)
     )
-    allowed = await database_session.scalar(statement)
-    await database_session.commit()
+    with STAGE_DURATION.labels("service_rate_limit_update").time():
+        allowed = await database_session.scalar(statement)
+    with STAGE_DURATION.labels("service_rate_limit_commit").time():
+        await database_session.commit()
     if allowed is None:
         raise HTTPException(
             status_code=429,

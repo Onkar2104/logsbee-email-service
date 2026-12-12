@@ -219,6 +219,15 @@ can scrape `/metrics`. Enable `PERFORMANCE_TIMING_ENABLED` for logging with requ
 timing fields. The request IDs are also returned in the `X-Request-ID` response header.
 The measured load results and known bottlenecks are in the development handoff.
 
+The authenticated `/metrics` endpoint also exposes process-local SQLAlchemy pool size,
+checked-out, checked-in, overflow, checkout, checkin and timeout metrics. Database statement
+histograms use fixed operation categories (`service_rate_limit`, `service_authentication`,
+`email_queue`, provider/worker table groups, and `other`); SQL text, bound values, service IDs,
+recipients and credentials are never metric labels. Operation histograms separately report
+service lookup, token verification, rate-limit update/commit, queue insertion and queue commit.
+Pool gauges describe this API process only. Statement duration starts after pool checkout; the
+surrounding authenticated operation duration includes connection acquisition and statement work.
+
 For database failures, run the guarded `development check` or `test check` command and
 check role grants and URL encoding. If the worker cannot decrypt a payload, check that its
 key ring matches the API and run a rotation dry run. If all provider circuits are open, inspect

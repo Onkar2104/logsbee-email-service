@@ -8,7 +8,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from starlette.exceptions import HTTPException
+
+from app.core.observability import DATABASE_POOL_TIMEOUTS
 
 
 class ResponseCode(StrEnum):
@@ -105,5 +108,7 @@ async def handle_validation_error(request: Request, error: Exception) -> JSONRes
 
 async def handle_database_error(request: Request, error: Exception) -> JSONResponse:
     assert isinstance(error, SQLAlchemyError)
+    if isinstance(error, SQLAlchemyTimeoutError):
+        DATABASE_POOL_TIMEOUTS.inc()
     body = ApiError(code=ResponseCode.SERVICE_UNAVAILABLE, message="Database operation failed")
     return JSONResponse(body.model_dump(mode="json"), status_code=503)

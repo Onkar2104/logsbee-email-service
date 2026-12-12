@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.settings import get_settings
+from app.database.instrumentation import instrument_database_engine
 
 settings = get_settings()
 engine = create_async_engine(
@@ -14,6 +15,7 @@ engine = create_async_engine(
     max_overflow=20,
     pool_recycle=1800,
 )
+instrument_database_engine(engine)
 session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
 

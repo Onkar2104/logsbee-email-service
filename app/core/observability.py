@@ -29,6 +29,27 @@ STAGE_DURATION = Histogram(
     ["stage"],
     registry=REGISTRY,
 )
+DATABASE_STATEMENT_DURATION = Histogram(
+    "logsbee_email_database_statement_duration_seconds",
+    "Database statement duration grouped by a bounded operation category",
+    ["operation"],
+    registry=REGISTRY,
+)
+DATABASE_POOL_CHECKOUTS = Counter(
+    "logsbee_email_database_pool_checkouts",
+    "Database connection pool checkouts",
+    registry=REGISTRY,
+)
+DATABASE_POOL_CHECKINS = Counter(
+    "logsbee_email_database_pool_checkins",
+    "Database connection pool checkins",
+    registry=REGISTRY,
+)
+DATABASE_POOL_TIMEOUTS = Counter(
+    "logsbee_email_database_pool_timeouts",
+    "Database connection pool checkout timeouts",
+    registry=REGISTRY,
+)
 logger = logging.getLogger("logsbee_email")
 logger.setLevel(logging.INFO)
 

@@ -1366,7 +1366,7 @@ Begin development now.
 
 ## Resume
 
-1. Performance Optimization V1 audit is recorded below. The exact next implementation tasks are: measure runtime API pool checkout under a real Uvicorn process; isolate and redesign the per-service rate-limit counter without weakening its distributed limit; then remeasure narrow authentication queries and queue persistence separately. Do not start implementation until this audit checkpoint is reviewed as the source of truth for the performance work.
+1. Performance Optimization V1 implementation is active with user approval. The completed P0 attribution stage is recorded below. Next, build and run the isolated-schema Uvicorn benchmark and PostgreSQL lock-wait sampler before changing rate limiting.
 2. Verify live callback and suppression behavior with selected providers when credentials are available. Use the existing databases and established safety guards; do not start a separate PostgreSQL instance unless specifically approved.
 3. After optimization implementation, run the complete required PostgreSQL regression suite, Ruff, and mypy. Update this handoff at each performance checkpoint and use Section 28.4 when a context handoff is required.
 
@@ -1455,7 +1455,9 @@ Command: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performan
 
 ### Exact current state and resume
 
-- Performance audit is complete; application implementation has not started. Only this handoff update is intended to be uncommitted.
-- Next task: implement P0 measurement attribution, then capture the actual Uvicorn/runtime-engine baseline and PostgreSQL lock waits before selecting a limiter redesign. Relevant current files: `app/database/session.py`, `app/api/authentication.py`, `app/services/service_authentication.py`, `app/services/email_queue.py`, `app/api/emails.py`, `app/core/observability.py`, and `tests/test_postgres_queue.py`.
+- Performance audit is complete and implementation is active with user approval. P0 telemetry changed `app/core/observability.py`, `app/database/instrumentation.py`, `app/database/session.py`, `app/api/metrics.py`, `app/api/authentication.py`, `app/api/emails.py`, `app/services/email_queue.py`, and `app/core/errors.py`; classifier coverage is in `tests/test_database_instrumentation.py`. README telemetry behavior is documented.
+- P0 telemetry checks: `python -m pytest -q --require-postgres tests/test_database_instrumentation.py tests/test_health.py tests/test_service_authentication.py tests/test_postgres_queue.py::test_service_rate_limit_is_shared_across_database_sessions` passed **13 tests**. Ruff passed. mypy passed for 53 source files. The existing Starlette/httpx deprecation warning remains.
+- No database schema, environment variable or pool size was changed. Local `logsbee_email_test` is guarded and remains at revision `0005_service_request_limits`.
+- Next task: implement a repeatable benchmark against an isolated schema through a real local Uvicorn process using the configured 10+20 application pool, and sample PostgreSQL wait events during fixed 10/50/100 request loads. Relevant current files: `app/database/session.py`, `app/api/authentication.py`, `app/services/service_authentication.py`, `app/services/email_queue.py`, `app/api/emails.py`, `app/core/observability.py`, `app/database/instrumentation.py`, and `tests/test_postgres_queue.py`.
 - Verification command for existing baseline: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s`. This command was run three times for this audit; every run passed all 4 selected performance tests.
 - The complete Sections 1–28 requirements above remain unchanged. Preserve every listed security, privacy, reliability, architecture, branch, deployment, and repository restriction during optimization.

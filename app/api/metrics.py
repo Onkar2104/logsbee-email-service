@@ -8,11 +8,13 @@ from fastapi import APIRouter, Depends, Response
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 from sqlalchemy import extract, func, select
+from sqlalchemy.pool import QueuePool
 
 from app.api.authentication import DatabaseSession, require_service_permission
 from app.core.errors import error_responses
 from app.core.observability import REGISTRY
 from app.core.settings import get_settings
+from app.database.session import engine
 from app.models import EmailAttempt, ProviderCircuit, QueuedEmail, WorkerHeartbeat
 from app.models.email_queue import PENDING_EMAIL_STATUSES
 from app.services.service_authentication import ServiceIdentity
@@ -99,6 +101,7 @@ async def get_metrics(identity: MetricsReader, database: DatabaseSession) -> Res
         )
     ).one()
     registry = CollectorRegistry()
+    pool = cast(QueuePool, engine.sync_engine.pool)
     registry.register(
         DatabaseMetrics(
             [
@@ -121,6 +124,26 @@ async def get_metrics(identity: MetricsReader, database: DatabaseSession) -> Res
                     "logsbee_email_worker_concurrency",
                     "Concurrency of recently active workers",
                     value=concurrency or 0,
+                ),
+                GaugeMetricFamily(
+                    "logsbee_email_database_pool_size",
+                    "Configured base size of the local SQLAlchemy connection pool",
+                    value=pool.size(),
+                ),
+                GaugeMetricFamily(
+                    "logsbee_email_database_pool_checked_out",
+                    "Connections currently checked out from the local pool",
+                    value=pool.checkedout(),
+                ),
+                GaugeMetricFamily(
+                    "logsbee_email_database_pool_checked_in",
+                    "Idle connections currently available in the local pool",
+                    value=pool.checkedin(),
+                ),
+                GaugeMetricFamily(
+                    "logsbee_email_database_pool_overflow",
+                    "Connections currently above the local pool base size",
+                    value=max(0, pool.overflow()),
                 ),
             ]
         )
