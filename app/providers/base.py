@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from uuid import UUID
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class EmailContent:
     text_body: str | None = None
     reply_to: str | None = None
     expires_at: datetime | None = None
+    attempt_id: UUID | None = None
 
     def ensure_delivery_window(self) -> None:
         if self.expires_at is not None and self.expires_at <= datetime.now(UTC):

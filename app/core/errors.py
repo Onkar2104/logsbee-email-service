@@ -16,6 +16,9 @@ class ResponseCode(StrEnum):
     EMAIL_UPDATED = "EMAIL_UPDATED"
     EMAIL_FOUND = "EMAIL_FOUND"
     EMAILS_LISTED = "EMAILS_LISTED"
+    PROVIDER_STATUS = "PROVIDER_STATUS"
+    PROVIDER_USAGE = "PROVIDER_USAGE"
+    WEBHOOK_PROCESSED = "WEBHOOK_PROCESSED"
     INVALID_REQUEST = "INVALID_REQUEST"
     TOKEN_EXPIRED = "TOKEN_EXPIRED"
     UNAUTHORIZED = "UNAUTHORIZED"
@@ -48,6 +51,7 @@ ERROR_CODES = {
     403: ResponseCode.FORBIDDEN,
     404: ResponseCode.NOT_FOUND,
     409: ResponseCode.CONFLICT,
+    413: ResponseCode.INVALID_REQUEST,
     422: ResponseCode.VALIDATION_ERROR,
     429: ResponseCode.RATE_LIMIT_EXCEEDED,
     503: ResponseCode.SERVICE_UNAVAILABLE,
@@ -55,9 +59,27 @@ ERROR_CODES = {
 
 
 def error_responses(*statuses: int) -> dict[int | str, dict[str, object]]:
-    return {
-        status: {"model": ApiError, "description": ERROR_CODES[status].value} for status in statuses
+    messages = {
+        400: "Invalid request.",
+        401: "A valid credential is required.",
+        403: "The calling service does not have permission.",
+        404: "The requested resource was not found.",
+        409: "The request conflicts with the current email state.",
+        413: "Request body exceeds the limit.",
+        422: "Request validation failed.",
+        429: "The request rate limit was exceeded.",
+        503: "The service is temporarily unavailable.",
     }
+    responses: dict[int | str, dict[str, object]] = {}
+    for status in statuses:
+        code = ERROR_CODES[status]
+        example = ApiError(code=code, message=messages[status]).model_dump(mode="json")
+        responses[status] = {
+            "model": ApiError,
+            "description": messages[status],
+            "content": {"application/json": {"example": example}},
+        }
+    return responses
 
 
 async def handle_http_error(request: Request, error: Exception) -> JSONResponse:

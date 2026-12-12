@@ -1,14 +1,21 @@
 """Exercise the migrations, concurrency, notifications, and worker against local PostgreSQL."""
 
 import asyncio
+import base64
+import hmac
+import json
 import secrets
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import jwt
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from httpx import ASGITransport, AsyncClient
 from psycopg import AsyncConnection
 from sqlalchemy import create_engine, select, text, update
@@ -18,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
+from app.api import provider_webhooks
 from app.api.authentication import authenticate_service
 from app.api.emails import get_email_queue
 from app.core.payload_encryption import PayloadEncryption
@@ -25,9 +33,14 @@ from app.core.settings import get_settings
 from app.database.local_database import load_local_database_url
 from app.database.session import get_database_session
 from app.main import create_app
-from app.models import QueuedEmail, ServiceClient, WorkerHeartbeat
+from app.models import EmailAttempt, QueuedEmail, ServiceClient, ServicePublicKey, WorkerHeartbeat
 from app.models.email_queue import EmailPriority, EmailStatus
-from app.providers.base import EmailContent, ProviderFailureKind
+from app.providers.base import (
+    EmailContent,
+    EmailDeliveryResult,
+    EmailProviderError,
+    ProviderFailureKind,
+)
 from app.providers.mock import MockEmailProvider
 from app.services.email_queue import (
     QUEUE_CHANNEL,
@@ -36,6 +49,7 @@ from app.services.email_queue import (
     IdempotencyConflict,
     RetryPolicy,
 )
+from app.services.provider_health import ProviderHealth
 from app.services.service_authentication import ServiceIdentity
 from app.workers.email_worker import EmailWorker
 
@@ -62,7 +76,7 @@ def test_schema(request: pytest.FixtureRequest) -> Iterator[tuple[URL, str]]:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-                "0002_email_queue"
+                ScriptDirectory.from_config(config).get_current_head()
             )
     except SQLAlchemyError as error:
         engine.dispose()
@@ -316,3 +330,190 @@ async def test_email_api_commits_idempotent_submissions_and_keeps_ownership(
         schema = (await client.get("/openapi.json")).json()
         responses = schema["paths"][f"{prefix}/send"]["post"]["responses"]
         assert set(responses) >= {"202", "401", "403", "409", "422", "503"}
+
+
+@pytest.mark.parametrize("failure", [ProviderFailureKind.RETRYABLE, ProviderFailureKind.AMBIGUOUS])
+async def test_worker_fails_over_only_after_safe_failure(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    failure: ProviderFailureKind,
+) -> None:
+    class FailingProvider(MockEmailProvider):
+        provider_name = "failing"
+
+        async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
+            raise EmailProviderError("synthetic failure", failure)
+
+    backup = MockEmailProvider()
+    worker = EmailWorker(get_settings(), queue, FailingProvider(), (backup,))
+    email_id = await submit(queue, submission)
+    claim = await queue.claim()
+    assert claim is not None
+    await worker.deliver_claim(claim)
+    async with queue.sessions() as session:
+        email = await session.get_one(QueuedEmail, email_id)
+        attempts = list(
+            await session.scalars(
+                select(EmailAttempt)
+                .where(EmailAttempt.email_id == email_id)
+                .order_by(EmailAttempt.attempt_number)
+            )
+        )
+    if failure == ProviderFailureKind.RETRYABLE:
+        assert email.status == EmailStatus.ACCEPTED
+        assert [attempt.provider for attempt in attempts] == ["failing", "mock"]
+        assert len({attempt.id for attempt in attempts}) == 2
+        assert len(backup.sent_emails) == 1
+    else:
+        assert email.status == EmailStatus.DELIVERY_UNKNOWN
+        assert len(attempts) == 1 and not backup.sent_emails
+
+
+async def test_provider_circuit_allows_only_one_probe(queue: EmailQueue) -> None:
+    health = ProviderHealth(queue.sessions, threshold=1, cooldown_seconds=0, probe_seconds=30)
+    initial = await health.reserve("mock")
+    assert initial is not None
+    await health.record(initial, ProviderFailureKind.RETRYABLE)
+    permits = await asyncio.gather(*(health.reserve("mock") for _ in range(5)))
+    (probe,) = [permit for permit in permits if permit is not None]
+    assert probe.probe_id is not None
+    await health.record(initial, EmailDeliveryResult("mock", "stale"))
+    assert await health.reserve("mock") is None
+    await health.record(probe, EmailDeliveryResult("mock", "probe"))
+    assert await health.reserve("mock") is not None
+
+
+async def test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recipient(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = secrets.token_bytes(32)
+    encryption_key = secrets.token_urlsafe(32) + "="
+    queue.encryption = PayloadEncryption(encryption_key)
+    settings = get_settings().model_copy(
+        update={
+            "email_encryption_key": encryption_key,
+            "resend_webhook_secret": "whsec_" + base64.b64encode(key).decode(),
+        }
+    )
+    monkeypatch.setattr(provider_webhooks, "get_settings", lambda: settings)
+
+    async def database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[get_database_session] = database_session
+    email_id = await submit(queue, submission)
+    claim = await queue.claim()
+    assert claim is not None
+    work = await queue.begin_attempt(claim, "resend")
+    assert work is not None
+    await queue.finish(claim, ProviderFailureKind.AMBIGUOUS, attempt_id=work.attempt_id)
+    now = datetime.now(UTC)
+    body = json.dumps(
+        {
+            "type": "email.bounced",
+            "created_at": now.isoformat(),
+            "data": {
+                "email_id": "resend-test",
+                "to": [submission.content.recipients[0]],
+                "tags": {"logsbee_attempt": str(work.attempt_id)},
+                "bounce": {"type": "Permanent"},
+            },
+        }
+    ).encode()
+    timestamp = str(int(now.timestamp()))
+    signed = f"evt_test.{timestamp}.".encode() + body
+    signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
+    headers = {
+        "svix-id": "evt_test",
+        "svix-timestamp": timestamp,
+        "svix-signature": f"v1,{signature}",
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/api/v1/webhooks/resend"
+        assert (await client.post(url, content=body + b" ", headers=headers)).status_code == 401
+        first = await client.post(url, content=body, headers=headers)
+        assert first.status_code == 200 and first.json()["data"]["applied_events"] == 1
+        replay = await client.post(url, content=body, headers=headers)
+        assert replay.status_code == 200 and replay.json()["data"]["applied_events"] == 0
+    async with queue.sessions() as session:
+        first_email = await session.get_one(QueuedEmail, email_id)
+        assert first_email.status == EmailStatus.BOUNCED
+    second_email_id = await submit(queue, replace(submission, idempotency_key="suppressed"))
+    second_claim = await queue.claim()
+    assert second_claim is not None and second_claim.email_id == second_email_id
+    assert await queue.begin_attempt(second_claim, "resend") is None
+    async with queue.sessions() as session:
+        second_email = await session.get_one(QueuedEmail, second_email_id)
+        assert second_email.status == EmailStatus.FAILED and second_email.attempt_count == 0
+
+
+async def test_signed_requests_observe_rotation_revocation_and_activation(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+) -> None:
+    def create_key(key_id: str) -> tuple[ServicePublicKey, str]:
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_key = private_key.public_key().public_bytes(
+            Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
+        )
+        now = datetime.now(UTC)
+        token = jwt.encode(
+            {
+                "iss": "queue-test",
+                "aud": "email-tests",
+                "sub": "test-client",
+                "product": "logsbee",
+                "permissions": ["template:read"],
+                "iat": now,
+                "exp": now + timedelta(minutes=4),
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": key_id},
+        )
+        return ServicePublicKey(
+            service_client_id=submission.service_client_id,
+            key_id=key_id,
+            public_key_pem=public_key.decode(),
+            is_active=True,
+            id=uuid4(),
+        ), token
+
+    async def database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    old_key, old_token = create_key("old-rsa-key")
+    new_key, new_token = create_key("new-rsa-key")
+    async with queue.sessions.begin() as session:
+        service = await session.get_one(ServiceClient, submission.service_client_id)
+        service.authorized_permissions = ["template:read"]
+        session.add_all([old_key, new_key])
+    api = create_app()
+    api.dependency_overrides[get_database_session] = database_session
+    async with AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client:
+
+        async def request(token: str) -> int:
+            response = await client.get(
+                "/api/v1/templates", headers={"Authorization": f"Bearer {token}"}
+            )
+            return response.status_code
+
+        assert await request(old_token) == 200
+        assert await request(new_token) == 200
+        async with queue.sessions.begin() as session:
+            await session.execute(
+                update(ServicePublicKey)
+                .where(ServicePublicKey.id == old_key.id)
+                .values(revoked_at=datetime.now(UTC), is_active=False)
+            )
+        assert await request(old_token) == 403
+        assert await request(new_token) == 200
+        async with queue.sessions.begin() as session:
+            service = await session.get_one(ServiceClient, submission.service_client_id)
+            service.is_active = False
+        assert await request(new_token) == 403

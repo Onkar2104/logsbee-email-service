@@ -22,6 +22,7 @@ from app.models.email_queue import (
     QueuedEmail,
     WorkerHeartbeat,
 )
+from app.models.provider_delivery import SuppressedRecipient
 from app.providers.base import EmailContent, EmailDeliveryResult, ProviderFailureKind
 
 QUEUE_CHANNEL = "logsbee_email_queue"
@@ -53,6 +54,7 @@ class EmailClaim:
 class EmailWork:
     content: EmailContent
     expires_at: datetime | None
+    attempt_id: UUID
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,7 @@ class EmailQueue:
         scheduled_at = normalize_timestamp(request.scheduled_at)
         expires_at = normalize_timestamp(request.expires_at)
         available_at = max(now, scheduled_at) if scheduled_at else now
-        content = EMAIL_CONTENT.dump_json(request.content)
+        content = EMAIL_CONTENT.dump_json(request.content, exclude={"attempt_id"})
         request_metadata = json.dumps(
             [request.priority, str(scheduled_at), str(expires_at)], separators=(",", ":")
         ).encode()
@@ -173,25 +175,57 @@ class EmailQueue:
             if email.payload is None:
                 close_email(email, EmailStatus.FAILED, now)
                 return None
+            previous = await self.latest_attempt(session, claim.lease_id)
+            if previous is not None and (
+                previous.finished_at is None or previous.outcome != ProviderFailureKind.RETRYABLE
+            ):
+                return None
             try:
                 content = EMAIL_CONTENT.validate_json(
                     self.encryption.decrypt(email.id, email.payload)
                 )
             except (InvalidTag, ValueError):
                 raise ValueError("Queued payload could not be decrypted or decoded") from None
+            suppressed = await session.scalar(
+                select(SuppressedRecipient.recipient_digest)
+                .where(
+                    SuppressedRecipient.product == email.product,
+                    SuppressedRecipient.recipient_digest.in_(
+                        [
+                            self.encryption.recipient_digest(address)
+                            for address in content.recipients
+                        ]
+                    ),
+                )
+                .limit(1)
+            )
+            if suppressed is not None:
+                close_email(email, EmailStatus.FAILED, now)
+                return None
             email.attempt_count += 1
             email.lease_expires_at = now + self.lease_duration
             email.updated_at = now
+            attempt_id = uuid4()
             session.add(
                 EmailAttempt(
-                    id=claim.lease_id,
+                    id=attempt_id,
+                    lease_id=claim.lease_id,
                     email_id=email.id,
                     attempt_number=email.attempt_count,
                     provider=provider_name,
                     started_at=now,
                 )
             )
-            return EmailWork(content, email.expires_at)
+            return EmailWork(content, email.expires_at, attempt_id)
+
+    @staticmethod
+    async def latest_attempt(session: AsyncSession, lease_id: UUID | None) -> EmailAttempt | None:
+        return await session.scalar(
+            select(EmailAttempt)
+            .where(EmailAttempt.lease_id == lease_id)
+            .order_by(EmailAttempt.attempt_number.desc())
+            .limit(1)
+        )
 
     async def fail_unreadable_claim(self, claim: EmailClaim) -> None:
         async with self.sessions.begin() as session:
@@ -218,36 +252,61 @@ class EmailQueue:
         self,
         claim: EmailClaim,
         result: EmailDeliveryResult | ProviderFailureKind,
-    ) -> None:
+        *,
+        attempt_id: UUID | None = None,
+        allow_failover: bool = False,
+    ) -> bool:
         async with self.sessions.begin() as session:
             email = await self._lock_claim(session, claim)
-            attempt = await session.get(EmailAttempt, claim.lease_id)
-            if email is None or attempt is None or attempt.finished_at is not None:
-                return
+            attempt = await self.latest_attempt(session, claim.lease_id)
+            if (
+                email is None
+                or attempt is None
+                or attempt.finished_at is not None
+                or (attempt_id is not None and attempt_id != attempt.id)
+            ):
+                return False
             now = datetime.now(UTC)
             attempt.finished_at = now
             if isinstance(result, EmailDeliveryResult):
                 attempt.outcome = "accepted"
-                attempt.provider_message_id = result.provider_message_id
+                if result.provider_message_id:
+                    attempt.provider_message_id = result.provider_message_id.strip().strip("<>")[
+                        :255
+                    ]
                 close_email(email, EmailStatus.ACCEPTED, now)
-                return
+                return False
             attempt.outcome = result.value
             if result is ProviderFailureKind.AMBIGUOUS:
                 close_email(email, EmailStatus.DELIVERY_UNKNOWN, now)
             elif result is ProviderFailureKind.EXPIRED:
                 close_email(email, EmailStatus.EXPIRED, now)
-            elif (
-                result is ProviderFailureKind.RETRYABLE
-                and email.attempt_count <= self.retry_policy.max_retries
-            ):
-                next_attempt_at = now + self.retry_policy.delay(email.attempt_count)
-                if email.expires_at is not None and next_attempt_at >= email.expires_at:
-                    close_email(email, EmailStatus.EXPIRED, now)
-                else:
-                    close_email(email, EmailStatus.RETRYING, now)
-                    email.available_at = next_attempt_at
+            elif result is ProviderFailureKind.RETRYABLE:
+                if allow_failover and email.attempt_count <= self.retry_policy.max_retries:
+                    return True
+                self.schedule_retry(email, now)
             else:
                 close_email(email, EmailStatus.FAILED, now)
+            return False
+
+    def schedule_retry(self, email: QueuedEmail, now: datetime) -> None:
+        if email.attempt_count > self.retry_policy.max_retries:
+            close_email(email, EmailStatus.FAILED, now)
+            return
+        next_attempt_at = now + self.retry_policy.delay(max(1, email.attempt_count))
+        if email.expires_at is not None and next_attempt_at >= email.expires_at:
+            close_email(email, EmailStatus.EXPIRED, now)
+        else:
+            close_email(email, EmailStatus.RETRYING, now)
+            email.available_at = next_attempt_at
+
+    async def defer_claim(self, claim: EmailClaim) -> None:
+        async with self.sessions.begin() as session:
+            email = await self._lock_claim(session, claim)
+            if email is not None:
+                attempt = await self.latest_attempt(session, claim.lease_id)
+                if attempt is None or attempt.outcome == ProviderFailureKind.RETRYABLE:
+                    self.schedule_retry(email, datetime.now(UTC))
 
     async def recover(self) -> None:
         """Recover abandoned claims without resending a possibly accepted email."""
@@ -275,11 +334,13 @@ class EmailQueue:
                 .with_for_update(skip_locked=True)
             )
             for email in abandoned:
-                attempt = await session.get(EmailAttempt, email.lease_id)
-                if attempt is not None:
+                attempt = await self.latest_attempt(session, email.lease_id)
+                if attempt is not None and attempt.finished_at is None:
                     attempt.outcome = ProviderFailureKind.AMBIGUOUS
                     attempt.finished_at = now
                     close_email(email, EmailStatus.DELIVERY_UNKNOWN, now)
+                elif attempt is not None:
+                    self.schedule_retry(email, now)
                 elif email.expires_at is not None and email.expires_at <= now:
                     close_email(email, EmailStatus.EXPIRED, now)
                 else:

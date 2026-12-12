@@ -15,22 +15,37 @@ from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import Settings, get_settings
 from app.database.session import engine, session_factory
 from app.providers.base import (
+    EmailContent,
     EmailDeliveryResult,
     EmailProvider,
     EmailProviderError,
     ProviderFailureKind,
 )
-from app.providers.factory import create_email_provider
+from app.providers.factory import create_email_providers
 from app.services.email_queue import QUEUE_CHANNEL, EmailClaim, EmailQueue, RetryPolicy
+from app.services.provider_health import ProviderHealth
 
 logger = logging.getLogger(__name__)
 
 
 class EmailWorker:
-    def __init__(self, settings: Settings, queue: EmailQueue, provider: EmailProvider) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        queue: EmailQueue,
+        provider: EmailProvider,
+        fallback_providers: tuple[EmailProvider, ...] = (),
+    ) -> None:
         self.settings = settings
         self.queue = queue
         self.provider = provider
+        self.providers = (provider, *fallback_providers)
+        self.health = ProviderHealth(
+            queue.sessions,
+            settings.email_provider_failure_threshold,
+            settings.email_provider_cooldown_seconds,
+            settings.email_provider_timeout_seconds * 4 + 5,
+        )
         self.worker_id = uuid4()
         self.stopping = asyncio.Event()
         self.wake = asyncio.Event()
@@ -94,33 +109,65 @@ class EmailWorker:
             await wait_for_event(self.wake, self.settings.email_worker_poll_seconds)
 
     async def deliver_claim(self, claim: EmailClaim) -> None:
-        try:
-            work = await self.queue.begin_attempt(claim, self.provider.provider_name)
-        except ValueError:
-            await self.queue.fail_unreadable_claim(claim)
-            return
-        if work is None:
-            return
         done = asyncio.Event()
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self.renew_lease(claim, done))
-            outcome: EmailDeliveryResult | ProviderFailureKind
             try:
-                content = replace(work.content, expires_at=work.expires_at)
-                if not self.recipients_allowed(content.recipients):
-                    raise EmailProviderError(
-                        "Recipient is outside the allowlist", ProviderFailureKind.PERMANENT
-                    )
-                async with asyncio.timeout(self.settings.email_provider_timeout_seconds * 4):
-                    outcome = await self.provider.send_email(content)
-            except EmailProviderError as error:
-                outcome = error.kind
-            except Exception:
-                outcome = ProviderFailureKind.AMBIGUOUS
-                logger.warning("provider_delivery_outcome_unknown")
+                await self.try_providers(claim)
+            except SQLAlchemyError:
+                logger.warning("queue_delivery_database_unavailable")
             finally:
                 done.set()
-        await self.queue.finish(claim, outcome)
+
+    async def try_providers(self, claim: EmailClaim) -> None:
+        for index, provider in enumerate(self.providers):
+            permit = await self.health.reserve(provider.provider_name)
+            if permit is None:
+                continue
+            outcome: EmailDeliveryResult | ProviderFailureKind | None = None
+            try:
+                try:
+                    work = await self.queue.begin_attempt(claim, provider.provider_name)
+                except ValueError:
+                    await self.queue.fail_unreadable_claim(claim)
+                    return
+                if work is None:
+                    return
+                content = replace(
+                    work.content, expires_at=work.expires_at, attempt_id=work.attempt_id
+                )
+                if not self.recipients_allowed(content.recipients, provider):
+                    result: EmailDeliveryResult | ProviderFailureKind = (
+                        ProviderFailureKind.PERMANENT
+                    )
+                else:
+                    result = await self.send_with_provider(provider, content)
+                    outcome = result
+                keep_claim = await self.queue.finish(
+                    claim,
+                    result,
+                    attempt_id=work.attempt_id,
+                    allow_failover=index < len(self.providers) - 1,
+                )
+            finally:
+                await self.health.record(permit, outcome)
+            if not keep_claim:
+                return
+        await self.queue.defer_claim(claim)
+
+    async def send_with_provider(
+        self,
+        provider: EmailProvider,
+        content: EmailContent,
+    ) -> EmailDeliveryResult | ProviderFailureKind:
+        try:
+            async with asyncio.timeout(self.settings.email_provider_timeout_seconds * 4):
+                return await provider.send_email(content)
+        except EmailProviderError as error:
+            return error.kind
+        except Exception:
+            logger.warning("provider_delivery_outcome_unknown")
+            return ProviderFailureKind.AMBIGUOUS
 
     async def renew_lease(self, claim: EmailClaim, done: asyncio.Event) -> None:
         interval = self.settings.email_worker_lease_seconds / 3
@@ -130,9 +177,9 @@ class EmailWorker:
             except SQLAlchemyError:
                 logger.warning("queue_lease_renewal_unavailable")
 
-    def recipients_allowed(self, recipients: tuple[str, ...]) -> bool:
+    def recipients_allowed(self, recipients: tuple[str, ...], provider: EmailProvider) -> bool:
         domains = self.settings.email_allowed_recipient_domains
-        if self.settings.app_environment == "development" and self.provider.provider_name != "mock":
+        if self.settings.app_environment == "development" and provider.provider_name != "mock":
             domains = domains or ["example.test"]
         return not domains or all(
             recipient.rsplit("@", 1)[-1].lower() in domains for recipient in recipients
@@ -158,15 +205,16 @@ async def main() -> None:
     queue = EmailQueue(
         session_factory, encryption, retry_policy, settings.email_worker_lease_seconds
     )
-    provider = create_email_provider(settings)
-    worker = EmailWorker(settings, queue, provider)
+    provider, *backups = create_email_providers(settings)
+    worker = EmailWorker(settings, queue, provider, tuple(backups))
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: loop.call_soon_threadsafe(worker.stop))
     try:
         await worker.run()
     finally:
-        await provider.close()
+        for configured in worker.providers:
+            await configured.close()
         await engine.dispose()
 
 

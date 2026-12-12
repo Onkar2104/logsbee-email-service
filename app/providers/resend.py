@@ -38,9 +38,13 @@ class ResendProvider(HttpEmailProvider):
         }
         if email_content.reply_to:
             payload["reply_to"] = email_content.reply_to
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        if email_content.attempt_id is not None:
+            payload["tags"] = [{"name": "logsbee_attempt", "value": str(email_content.attempt_id)}]
+            headers["Idempotency-Key"] = str(email_content.attempt_id)
         return await self.post_email(
             email_content,
-            headers={"Authorization": f"Bearer {self._api_key}"},
+            headers=headers,
             payload=payload,
         )
 

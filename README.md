@@ -42,7 +42,8 @@ create a temporary test schema in its database.
 For the API and worker, process environment variables override the selected `env/.env.*` file,
 which overrides the root `.env`. Set the process variable `APP_ENVIRONMENT=production` to
 select `env/.env.production`. In test mode the app uses `TEST_DATABASE_URL` only, from the
-process environment or `env/.env.test`. The local database command requires the corresponding
+process environment or `env/.env.test`. The ignored `env/.env` is also accepted as a fallback
+for an existing local test setup. The local database command requires the corresponding
 URL explicitly and verifies the target reported by PostgreSQL before applying a migration.
 
 ```powershell
@@ -85,6 +86,34 @@ For `POST /api/v1/emails/send`, submit a template name, a recipient, and an
 idempotency key unique to the caller and product. Bulk submission takes a list
 of the same objects under `emails`. HTTP 202 confirms a durable queue record.
 The worker records provider acceptance separately from confirmed delivery.
+
+### Provider delivery
+
+Set `EMAIL_FAILOVER_ENABLED=true` and list configured fallback providers in
+`EMAIL_FAILOVER_PROVIDERS` in order of preference. The circuit breaker uses
+`EMAIL_PROVIDER_FAILURE_THRESHOLD` and `EMAIL_PROVIDER_COOLDOWN_SECONDS`.
+Failover consumes the same attempt budget as a retry. A timeout or unknown
+provider response ends in `delivery_unknown` until a trusted event confirms it.
+The `provider:read` permission grants access to `/api/v1/providers/status`
+and `/api/v1/providers/usage`. Usage is scoped to the signed product and client.
+
+Configure callbacks to `/api/v1/webhooks/{provider}` over HTTPS. Use
+`MAILJET_WEBHOOK_USERNAME` and `MAILJET_WEBHOOK_PASSWORD` with
+[Mailjet Basic authentication](https://dev.mailjet.com/docs/email-api/webhooks/webhooks-overview),
+`BREVO_WEBHOOK_TOKEN` with
+[Brevo Bearer authentication](https://developers.brevo.com/docs/secured-webhooks),
+and `RESEND_WEBHOOK_SECRET` for
+[Resend signed callbacks](https://resend.com/changelog/managing-webhooks-via-api).
+SMTP acceptance has no delivery callback here. Verify transport and delivery behavior with the
+provider before enabling production failover.
+
+### Service credential rotation
+
+Use `python -m scripts.manage_service_credentials add-key SERVICE KEY_ID PUBLIC_KEY_PEM`
+with the project interpreter. Switch the calling service to sign with the new key ID, then use
+`revoke-key SERVICE OLD_KEY_ID` after older tokens have expired. The `activate` and
+`deactivate` actions take the service name. The database is checked on each authenticated request
+so disabling a service or revoking a key is effective even when the public key was cached.
 
 The handoff tracks the current implementation and pending provider
 reconciliation, maintenance, monitoring, and final verification.

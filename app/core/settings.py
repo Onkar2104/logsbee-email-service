@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     email_provider_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
     email_provider_rate_limit_per_second: float = Field(default=5.0, gt=0, le=1000.0)
     email_failover_enabled: bool = False
+    email_provider_failure_threshold: int = Field(default=5, ge=1, le=100)
+    email_provider_cooldown_seconds: float = Field(default=60, ge=1, le=3600)
     email_failover_providers: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["mailjet", "brevo", "resend"]
     )
@@ -49,6 +51,10 @@ class Settings(BaseSettings):
     mailjet_api_secret: str = ""
     brevo_api_key: str = ""
     resend_api_key: str = ""
+    resend_webhook_secret: str = ""
+    brevo_webhook_token: str = ""
+    mailjet_webhook_username: str = ""
+    mailjet_webhook_password: str = ""
     logsbee_brand_name: str = "LogsBee"
     logsbee_brand_color: str = "#26428F"
     logsbee_brand_logo_url: str = ""

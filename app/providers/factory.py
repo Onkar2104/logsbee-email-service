@@ -52,3 +52,18 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
         )
     raise ValueError(f"Unsupported email provider: {provider_name}")
 
+
+def configured_provider_names(settings: Settings) -> tuple[str, ...]:
+    backups = settings.email_failover_providers if settings.email_failover_enabled else []
+    if settings.email_provider == "mock":
+        return ("mock",)
+    return tuple(
+        dict.fromkeys([settings.email_provider, *(name for name in backups if name != "mock")])
+    )
+
+
+def create_email_providers(settings: Settings) -> tuple[EmailProvider, ...]:
+    return tuple(
+        create_email_provider(settings.model_copy(update={"email_provider": name}))
+        for name in configured_provider_names(settings)
+    )

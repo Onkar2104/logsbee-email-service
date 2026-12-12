@@ -76,9 +76,14 @@ class HttpEmailProvider(EmailProvider):
                 "Provider acceptance response could not be read", ProviderFailureKind.AMBIGUOUS
             ) from None
         message_id = self.find_message_id(response_payload)
+        if not message_id:
+            raise EmailProviderError(
+                "Provider acceptance did not include a message identifier",
+                ProviderFailureKind.AMBIGUOUS,
+            )
         return EmailDeliveryResult(
             provider_name=self.provider_name,
-            provider_message_id=message_id if isinstance(message_id, str) else None,
+            provider_message_id=message_id,
         )
 
     async def close(self) -> None:

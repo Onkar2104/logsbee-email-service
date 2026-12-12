@@ -110,9 +110,12 @@ class EmailAttempt(Base):
         UniqueConstraint("email_id", "attempt_number", name="uq_email_attempts_number"),
         CheckConstraint("attempt_number > 0", name="ck_email_attempts_number"),
         Index("ix_email_attempts_provider_message", "provider", "provider_message_id"),
+        Index("ix_email_attempts_lease", "lease_id", "attempt_number"),
+        Index("ix_email_attempts_started", "started_at"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
+    lease_id: Mapped[UUID]
     email_id: Mapped[UUID] = mapped_column(ForeignKey("queued_emails.id", ondelete="CASCADE"))
     attempt_number: Mapped[int] = mapped_column(SmallInteger)
     provider: Mapped[str] = mapped_column(String(32))

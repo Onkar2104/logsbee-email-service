@@ -34,4 +34,3 @@ class ServicePublicKey(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     service_client: Mapped["ServiceClient"] = relationship(back_populates="public_keys")
-

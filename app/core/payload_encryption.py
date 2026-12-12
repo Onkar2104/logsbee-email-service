@@ -25,6 +25,9 @@ class PayloadEncryption:
     def digest(self, request: bytes) -> bytes:
         return hmac.digest(self._digest_key, request, "sha256")
 
+    def recipient_digest(self, recipient: str) -> bytes:
+        return self.digest(b"recipient-suppression\0" + recipient.strip().casefold().encode())
+
     def encrypt(self, email_id: UUID, payload: bytes) -> bytes:
         nonce = os.urandom(12)
         return b"\x01" + nonce + self._cipher.encrypt(nonce, payload, email_id.bytes)

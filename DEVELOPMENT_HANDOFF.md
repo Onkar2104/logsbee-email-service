@@ -1,4 +1,4 @@
-﻿# LogsBee Email Service â€” Complete Development Instructions
+# LogsBee Email Service — Complete Development Instructions
 
 ## 1. Project objective
 
@@ -30,7 +30,7 @@ The complete technical implementation plan is approved. Begin development.
 - Do not delete or modify existing databases or unrelated data.
 - Report any blockers, assumptions or deviations from the approved requirements.
 
-## 3. Virtual environment â€” mandatory
+## 3. Virtual environment — mandatory
 
 Before installing any Python requirements:
 
@@ -86,7 +86,7 @@ Do not introduce Redis, Celery, RabbitMQ, Kafka or unnecessary infrastructure.
 
 Docker may be used optionally for PostgreSQL and Mailpit during development. Do not make Docker mandatory.
 
-## 5. Naming conventions â€” mandatory everywhere
+## 5. Naming conventions — mandatory everywhere
 
 Use simple, meaningful, descriptive and consistent naming conventions throughout the entire project.
 
@@ -163,48 +163,48 @@ Use a clean, modular project structure similar to:
 
 ```text
 logsbee-email-service/
-â”œâ”€â”€ app/
-â”‚   â”œâ”€â”€ api/
-â”‚   â”œâ”€â”€ core/
-â”‚   â”œâ”€â”€ database/
-â”‚   â”œâ”€â”€ models/
-â”‚   â”œâ”€â”€ schemas/
-â”‚   â”œâ”€â”€ services/
-â”‚   â”œâ”€â”€ providers/
-â”‚   â”‚   â”œâ”€â”€ base.py
-â”‚   â”‚   â”œâ”€â”€ mailjet.py
-â”‚   â”‚   â”œâ”€â”€ brevo.py
-â”‚   â”‚   â”œâ”€â”€ resend.py
-â”‚   â”‚   â”œâ”€â”€ smtp.py
-â”‚   â”‚   â””â”€â”€ mock.py
-â”‚   â”œâ”€â”€ workers/
-â”‚   â”‚   â””â”€â”€ email_worker.py
-â”‚   â”œâ”€â”€ jobs/
-â”‚   â””â”€â”€ templates/
-â”‚       â”œâ”€â”€ logsbee/
-â”‚       â”œâ”€â”€ docsbee/
-â”‚       â””â”€â”€ shared/
-â”œâ”€â”€ alembic/
-â”œâ”€â”€ tests/
-â”œâ”€â”€ scripts/
-â”œâ”€â”€ env/
-â”‚   â”œâ”€â”€ .env.development
-â”‚   â”œâ”€â”€ .env.development.example
-â”‚   â”œâ”€â”€ .env.production
-â”‚   â””â”€â”€ .env.production.example
-â”œâ”€â”€ .github/
-â”‚   â””â”€â”€ workflows/
-â”œâ”€â”€ .env
-â”œâ”€â”€ .env.example
-â”œâ”€â”€ .gitignore
-â”œâ”€â”€ alembic.ini
-â”œâ”€â”€ pyproject.toml
-â”œâ”€â”€ requirements.txt
-â”œâ”€â”€ requirements-dev.txt
-â”œâ”€â”€ docker-compose.yml
-â”œâ”€â”€ main.py
-â”œâ”€â”€ DEVELOPMENT_HANDOFF.md
-â””â”€â”€ README.md
+├── app/
+│   ├── api/
+│   ├── core/
+│   ├── database/
+│   ├── models/
+│   ├── schemas/
+│   ├── services/
+│   ├── providers/
+│   │   ├── base.py
+│   │   ├── mailjet.py
+│   │   ├── brevo.py
+│   │   ├── resend.py
+│   │   ├── smtp.py
+│   │   └── mock.py
+│   ├── workers/
+│   │   └── email_worker.py
+│   ├── jobs/
+│   └── templates/
+│       ├── logsbee/
+│       ├── docsbee/
+│       └── shared/
+├── alembic/
+├── tests/
+├── scripts/
+├── env/
+│   ├── .env.development
+│   ├── .env.development.example
+│   ├── .env.production
+│   └── .env.production.example
+├── .github/
+│   └── workflows/
+├── .env
+├── .env.example
+├── .gitignore
+├── alembic.ini
+├── pyproject.toml
+├── requirements.txt
+├── requirements-dev.txt
+├── docker-compose.yml
+├── main.py
+├── DEVELOPMENT_HANDOFF.md
+└── README.md
 ```
 
 Adjust the structure when technically necessary, while maintaining simple naming and clear separation of responsibilities.
@@ -628,18 +628,18 @@ Implement consistent exception handlers, including request validation errors.
 
 Use appropriate HTTP status codes:
 
-- 200 â€” Success
-- 201 â€” Resource created
-- 202 â€” Request accepted
-- 400 â€” Invalid request
-- 401 â€” Authentication failed
-- 403 â€” Permission denied
-- 404 â€” Resource not found
-- 409 â€” Conflict
-- 422 â€” Validation error
-- 429 â€” Rate limit exceeded
-- 500 â€” Internal server error
-- 503 â€” Service unavailable
+- 200 — Success
+- 201 — Resource created
+- 202 — Request accepted
+- 400 — Invalid request
+- 401 — Authentication failed
+- 403 — Permission denied
+- 404 — Resource not found
+- 409 — Conflict
+- 422 — Validation error
+- 429 — Rate limit exceeded
+- 500 — Internal server error
+- 503 — Service unavailable
 
 Do not return HTTP 200 for failed requests.
 
@@ -750,7 +750,7 @@ Do not delete active queued emails or records still required for delivery reconc
 
 Do not configure production CRON infrastructure yet.
 
-## 19. Environment files â€” mandatory
+## 19. Environment files — mandatory
 
 Create and maintain:
 
@@ -848,7 +848,7 @@ Development performance targets:
 | Email status API       | p95 under 100 ms                          |
 | Queue insertion        | Under 50 ms                               |
 | Idle worker activation | Under 100 ms                              |
-| Provider acceptance    | Typically 1â€“3 seconds, provider-dependent |
+| Provider acceptance    | Typically 1–3 seconds, provider-dependent |
 
 Implement:
 
@@ -1050,7 +1050,7 @@ Use meaningful Git commit messages.
 
 Do not commit secrets, generated private keys, virtual environments, local database dumps or unnecessary generated files.
 
-## 24. README.md â€” mandatory
+## 24. README.md — mandatory
 
 Create a comprehensive and understandable `README.md`.
 
@@ -1099,7 +1099,7 @@ Verify that the documented installation and startup commands actually work.
 
 Complete development incrementally.
 
-### Phase 1 â€” Project initialization
+### Phase 1 — Project initialization
 
 - Create feature branch.
 - Create and activate virtual environment.
@@ -1112,7 +1112,7 @@ Complete development incrementally.
 - Implement health endpoints.
 - Run initial tests.
 
-### Phase 2 â€” Database and authentication
+### Phase 2 — Database and authentication
 
 - Implement database models.
 - Create migrations.
@@ -1122,7 +1122,7 @@ Complete development incrementally.
 - Implement typed API response foundation.
 - Run tests.
 
-### Phase 3 â€” Email providers
+### Phase 3 — Email providers
 
 - Implement provider interface.
 - Implement Mailjet.
@@ -1133,7 +1133,7 @@ Complete development incrementally.
 - Implement provider error classification.
 - Run provider tests.
 
-### Phase 4 â€” Email queue and worker
+### Phase 4 — Email queue and worker
 
 - Implement PostgreSQL queue.
 - Implement LISTEN/NOTIFY.
@@ -1146,7 +1146,7 @@ Complete development incrementally.
 - Implement worker recovery.
 - Run concurrency and integration tests.
 
-### Phase 5 â€” Templates and branding
+### Phase 5 — Templates and branding
 
 - Implement template rendering.
 - Implement shared email components.
@@ -1156,7 +1156,7 @@ Complete development incrementally.
 - Implement template preview.
 - Run template tests.
 
-### Phase 6 â€” Email APIs and delivery management
+### Phase 6 — Email APIs and delivery management
 
 - Implement email submission APIs.
 - Implement bulk email submission.
@@ -1169,7 +1169,7 @@ Complete development incrementally.
 - Complete typed Swagger documentation.
 - Run API and reliability tests.
 
-### Phase 7 â€” Security and maintenance
+### Phase 7 — Security and maintenance
 
 - Implement AES-256-GCM encryption.
 - Implement encryption key rotation.
@@ -1180,7 +1180,7 @@ Complete development incrementally.
 - Implement security protections.
 - Run security and retention tests.
 
-### Phase 8 â€” Monitoring and performance
+### Phase 8 — Monitoring and performance
 
 - Implement structured logs.
 - Implement performance timing.
@@ -1190,7 +1190,7 @@ Complete development incrementally.
 - Run automated load tests.
 - Fix identified performance issues.
 
-### Phase 9 â€” Final verification and documentation
+### Phase 9 — Final verification and documentation
 
 - Complete README.md.
 - Verify all environment files.
@@ -1266,7 +1266,7 @@ Do not merge into main.
 
 Follow Section 28 for continuous implementation, checkpoints and context handoffs.
 
-## 28. Context window management and development handoff â€” mandatory
+## 28. Context window management and development handoff — mandatory
 
 Use the Codex VS Code extension for continuous, phase-wise development. Do not require Codex CLI, automated session orchestration or separate development tracking files.
 
@@ -1274,7 +1274,7 @@ Use the Codex VS Code extension for continuous, phase-wise development. Do not r
 
 Create `DEVELOPMENT_HANDOFF.md` in the repository root at the beginning of Phase 1, after verifying the repository and feature branch, before substantial implementation work.
 
-Store the complete approved requirements from Sections 1â€“28 in a clearly separated requirements section of this file. Preserve all requirements, examples, acceptance criteria and restrictions, including those not yet implemented. Keep a separate, concise progress section in the same file. Do not replace the requirements with a lossy summary when updating progress.
+Store the complete approved requirements from Sections 1–28 in a clearly separated requirements section of this file. Preserve all requirements, examples, acceptance criteria and restrictions, including those not yet implemented. Keep a separate, concise progress section in the same file. Do not replace the requirements with a lossy summary when updating progress.
 
 Update the same file after every completed phase, at meaningful subtask checkpoints during large phases, before context compaction or exhaustion when foreseeable, and before stopping for any blocker. Keep it synchronized with the actual repository. Commit the handoff file with verified phase checkpoints on the feature branch; do not commit secrets or unverified application changes merely to create a checkpoint.
 
@@ -1309,7 +1309,7 @@ Never include passwords, private keys, OTPs, tokens, provider credentials, sensi
 
 Continue through the approved implementation phases automatically without waiting for approval after each phase. Use context efficiently and avoid repeated analysis, unnecessary file reads and excessive terminal output.
 
-When context usage reaches approximately 75â€“80% of the available window, if that information is accessible, or when you anticipate insufficient context for the next task:
+When context usage reaches approximately 75–80% of the available window, if that information is accessible, or when you anticipate insufficient context for the next task:
 
 - Do not begin another major task.
 - Finish the current subtask only if safe and feasible.
@@ -1340,54 +1340,32 @@ Begin development now.
 
 ---
 
-
----
-
 # Progress checkpoint
 
-## Current state — 13 December 2026
+## Current state
 
-- Branch: `feature/email-service`. Phase 5 checkpoint `ef3f472` and Phase 4 checkpoint `b769d2b`. The verified Phase 6 API checkpoint commit contains this update.
-- Python: 3.12.10 in the existing `.venv`. Use `.\.venv\Scripts\python.exe` and the matching tool executables.
-- Phase 6 email APIs are implemented and verified at this checkpoint. Continue Phase 6 with provider delivery management. Existing-server migration and test commands still need valid local URLs.
-- Phase 1 delivered FastAPI startup, `/health`, `/ready`, async SQLAlchemy, and Alembic. Phase 2 delivered the credential models, RS256 verification and local scripts. Key cache, activation/revocation workflow, token limits, and typed errors still need refinement. Phase 3 delivered Mailjet, Brevo, Resend, SMTP, and mock adapters with pacing and HTTP client reuse. Live provider delivery remains unverified.
+- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). The current commit includes the Phase 6 provider work.
+- Existing .venv uses Python 3.12.10. Use its explicit interpreter and executable tools.
+- Phase 6 provider delivery and credential management are implemented. Continue with Phase 7 encryption rotation, rate limits, request protection, and maintenance. Phases 8 and 9 remain.
+- The complete approved requirements above were restored from the original paste and saved as UTF-8.
 
-## Local PostgreSQL and Phase 4
+## Local databases and actual verification
 
-- The user has created the development database `logsbee_email` and test database `logsbee_email_test` on their existing local server. It responded at loopback port 5432. PostgreSQL rejected the credentials in the ignored root `.env`. A dedicated `TEST_DATABASE_URL` was absent.
-- `DATABASE_URL` is resolved from the shell, selected environment file, then root `.env`. Tests use only `TEST_DATABASE_URL` from the shell or ignored `env/.env.test`. The checked-in `env/.env.test.example` and README provide the format and commands. No credentials were added to tracked files.
-- `scripts/local_database.py` checks the selected local URL and the database name returned by PostgreSQL before changing schema. Its `development upgrade` and `test upgrade` actions remain to be run on the user's server after the URLs are configured.
-- Alembic head is `0002_email_queue`. `0001_service_credentials` creates `service_clients` and `service_public_keys`. `0002_email_queue` adds `queued_emails`, `email_attempts`, and `worker_heartbeats`.
-- `app/services/email_queue.py` implements encrypted submissions, concurrent idempotency, priority claims with SKIP LOCKED, scheduling, expiration, cancellation, attempt history, retry backoff, and lease recovery. Abandoned claims with a started provider attempt end as `delivery_unknown`. Reconciliation via authenticated provider events remains pending.
-- `app/workers/email_worker.py` runs independently with LISTEN/NOTIFY, polling, configurable concurrency, critical capacity reservation, leases, heartbeat, and graceful shutdown. Failed, expired, cancelled, and accepted payloads are cleared. Key rotation and retention are pending in Phase 7.
-- New settings include `EMAIL_WORKER_POLL_SECONDS`, `EMAIL_WORKER_LEASE_SECONDS`, `EMAIL_WORKER_HEARTBEAT_SECONDS`, `EMAIL_RETRY_INITIAL_SECONDS`, `EMAIL_RETRY_MAX_SECONDS`, and the required queue encryption key `EMAIL_ENCRYPTION_KEY`.
+- The local existing server authenticated both databases. Runtime and development migrations use `DATABASE_URL` from the configured shell or root/development environment file. Test commands use `TEST_DATABASE_URL` from the shell, `env/.env.test`, or the existing ignored `env/.env` fallback. The two URLs are guarded for localhost and the required database names before changes.
+- Both named databases were initially empty and migrated through `0004_provider_events` using `python -m scripts.local_database development upgrade` and `python -m scripts.local_database test upgrade`. No temporary PostgreSQL instance was created and no unrelated database was changed.
+- `python -m pytest -q --require-postgres` passed **40 tests** on the existing server, exclusively using isolated schemas in `logsbee_email_test`. Ruff and mypy passed (47 source files). The only test warning was the existing Starlette/httpx TestClient deprecation.
 
-## Actual verification
+## Implementation
 
-- PostgreSQL 17, disposable localhost instance, only `logsbee_email_test`. The standard pg_ctl startup failed with a Windows restricted token error. Starting the PostgreSQL executable directly worked. The temporary instance was stopped after verification.
-- `python -m scripts.local_database test upgrade` on the disposable instance applied both revisions and reported `0002_email_queue`.
-- `python -m pytest -q --require-postgres` against the disposable instance passed **30 tests**, including six PostgreSQL cases. Test schemas were created and cleaned up only inside the guarded test database. One existing Starlette/httpx deprecation warning remains.
-- With no test URL, `python -m pytest -q` passed 24 unit tests with six PostgreSQL tests skipped. Ruff passed, mypy passed for 38 source files, and Alembic offline SQL generation passed.
-- Existing-server connectivity has not been authenticated. No migration was applied to either database on that server. No other LogsBee database was changed.
+- Phases 1?5 delivered the API, authentication foundation, async SQLAlchemy and Alembic, providers, encrypted PostgreSQL queue with independent worker, and 22 versioned email templates. Queue delivery and template tests passed on the existing test database.
+- Phase 6 has submission, bulk, status, cancellation and retry APIs, provider status and product/client scoped usage APIs, and typed error responses with Swagger examples. Provider callbacks require configured credentials. Mailjet uses Basic authentication, Brevo uses Bearer authentication, and Resend uses a timestamped signature. Replayed callbacks do not change state twice. Confirmed bounces and complaints can suppress delivery within one product. Raw callback content is discarded.
+- Separate attempt IDs and a PostgreSQL circuit breaker allow failover only after a known transient rejection. Unknown results stop automatic sending. Authenticated callbacks reconcile unknown delivery where the external provider reports a correlatable event. SMTP lacks this callback.
+- Public RSA keys are cached by PEM. The service and key status still come from PostgreSQL on each request. The local credential command adds a rotation key, revokes a key, and activates or deactivates a service. Signed request tests cover overlapping keys, revocation and deactivation.
+- Added migrations `0003_provider_circuits` and `0004_provider_events`, including a backward-compatible lease ID backfill and tables `provider_circuits`, `provider_events`, and `suppressed_recipients`. Earlier migrations are `0001_service_credentials` and `0002_email_queue`.
+- Key files: `app/workers/email_worker.py`, `app/services/provider_health.py`, `app/services/provider_events.py`, `app/api/providers.py`, `app/api/provider_webhooks.py`, and `scripts/manage_service_credentials.py`. Provider callback and circuit settings are documented in `.env.example` and README. Real provider deliveries and callbacks still need manual verification with credentials.
 
-## Next task and remaining acceptance work
+## Resume
 
-1. Continue Phase 6 by adding a circuit breaker, provider usage and health tracking, and safe failover. Start in `app/providers/` and `app/workers/email_worker.py`. Persist each provider attempt separately and quarantine ambiguous responses. Then add authenticated provider webhook reconciliation, suppression, provider endpoints, and complete Swagger response examples.
-2. Add PostgreSQL and mocked provider coverage for the remaining Phase 6 cases. Run pytest with `--require-postgres`, Ruff and mypy before the next phase.
-3. Finish Phase 7 encryption rotation, protection and retention maintenance, Phase 8 monitoring and performance tests, and Phase 9 CI, documentation and final verification.
-4. When corrected URLs are saved, run the four guarded check/upgrade commands in README and `python -m pytest -m postgres --require-postgres -q` against the user's separate test database. Do not enter credentials into tool arguments or handoff notes.
-5. Continue using this file and the exact continuation prompt in Section 28.4. No merge or deployment has occurred.
-
-## Phase 5 templates and branding
-
-- `app/services/email_templates.py` implements 11 templates each for LogsBee and DocsBee. English version 1 is available through the shared Jinja layouts in `app/templates/shared/`. Both HTML and plain text are supported. Untrusted HTML is escaped, links require HTTPS, and OTP variables and expiry durations are validated. Product branding names, hex colors and optional HTTPS logo URLs are configurable.
-- `GET /api/v1/templates` and `POST /api/v1/templates/preview` use the caller's signed product and `template:read` permission. Preview responses prohibit caching and do not enqueue an email. Unified API response contracts and error examples are pending in Phase 6.
-- Pytest passed **34 tests** against the disposable `logsbee_email_test` with both migrations applied, including all existing PostgreSQL tests. Without a test URL, 28 passed and six skipped. Ruff and mypy passed (40 source files).
-
-## Phase 6 email API checkpoint
-
-- Implemented `POST /api/v1/emails/send` and `/bulk`, `GET /api/v1/emails` and `/{email_id}`, and `POST /api/v1/emails/{email_id}/cancel` and `/retry`. Submission responds with HTTP 202 after commit. Status pagination uses a cursor and routes constrain reads and updates to the authorized product and client.
-- Added typed success and error envelopes for email routes, validation and database error handling, and stricter signed JWT lifetime checks. OTP requests get critical priority and require explicit expiration. Manual retry advances an eligible existing retry with retained ciphertext. A terminal email requires a fresh authorized request.
-- The test suite covers the new API flow against migrated PostgreSQL using a mock provider and temporary test schema. Latest result: **35 passed** on the disposable `logsbee_email_test` database, including seven PostgreSQL cases. With no test URL, 28 passed and seven skipped. Ruff passed and mypy reported no issues in 41 source files, with the existing Starlette/httpx test warning.
-- User's existing server still rejects the configured development login. `env/.env.test` remains absent. No migrations were applied to the user's two databases. Recheck both URL configurations when the user has saved them.
-- This is a Phase 6 subtask checkpoint. Safe failover, circuit breaker persistence, provider status/usage, provider event authentication and replay protection, suppression, metrics, retention and final verification remain. Start with provider selection and per-attempt state as described above.
+1. Implement Phase 7 AES key rotation while preserving old ciphertext and idempotency/suppression hashes. Add cleanup and retention jobs with advisory locks, dry run, and batched deletion. Add service rate limiting and request size controls.
+2. Run the complete required PostgreSQL regression suite, Ruff, and mypy after the phase. Use the existing test database only. Do not start a separate PostgreSQL instance unless specifically approved.
+3. Finish Phase 8 monitoring and measured concurrency, then Phase 9 CI and documentation; complete the report required by Section 27. Update this handoff after meaningful subtasks and use Section 28.4 when a context handoff is required.

@@ -35,4 +35,3 @@ class ServiceClient(Base):
     public_keys: Mapped[list["ServicePublicKey"]] = relationship(
         back_populates="service_client", cascade="all, delete-orphan"
     )
-

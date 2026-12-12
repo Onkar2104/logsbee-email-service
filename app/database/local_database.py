@@ -17,7 +17,10 @@ LOCAL_DATABASE_NAMES: dict[LocalEnvironment, str] = {
 def load_local_database_url(environment: LocalEnvironment, *, required: bool = True) -> URL | None:
     if environment == "test":
         variable = "TEST_DATABASE_URL"
-        file_values = dotenv_values("env/.env.test", interpolate=False, encoding="utf-8-sig")
+        file_values = {
+            **dotenv_values("env/.env", interpolate=False, encoding="utf-8-sig"),
+            **dotenv_values("env/.env.test", interpolate=False, encoding="utf-8-sig"),
+        }
     else:
         variable = "DATABASE_URL"
         file_values = {

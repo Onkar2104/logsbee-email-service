@@ -7,6 +7,7 @@ __pycache__/
 .coverage
 htmlcov/
 .env
+/env/.env
 env/.env.development
 env/.env.production
 env/.env.test

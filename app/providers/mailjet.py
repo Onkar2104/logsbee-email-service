@@ -39,6 +39,9 @@ class MailjetProvider(HttpEmailProvider):
                     },
                     "To": [{"Email": recipient} for recipient in email_content.recipients],
                     "Subject": email_content.subject,
+                    "CustomID": str(email_content.attempt_id) if email_content.attempt_id else "",
+                    "TrackOpens": "disabled",
+                    "TrackClicks": "disabled",
                     "HTMLPart": email_content.html_body,
                     "TextPart": email_content.text_body,
                     "ReplyTo": (

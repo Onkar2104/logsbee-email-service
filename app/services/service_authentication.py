@@ -1,10 +1,13 @@
 """RS256 service-token verification and authorization."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 from uuid import UUID
 
 import jwt
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from jwt import InvalidTokenError
 
 
@@ -35,6 +38,17 @@ class ServiceCredential:
     is_key_active: bool
 
 
+@lru_cache(maxsize=256)
+def load_service_verification_key(public_key_pem: str) -> RSAPublicKey:
+    """Cache parsed keys by PEM while active and revoked flags stay database-backed."""
+    if not 0 < len(public_key_pem) <= 16_384:
+        raise ValueError("Invalid public key")
+    key = load_pem_public_key(public_key_pem.encode())
+    if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
+        raise ValueError("Service verification requires an RSA public key of at least 2048 bits")
+    return key
+
+
 def verify_service_token(
     token: str,
     credential: ServiceCredential,
@@ -51,7 +65,7 @@ def verify_service_token(
             raise InvalidTokenError("Unexpected token algorithm or key identifier")
         claims: dict[str, Any] = jwt.decode(
             token,
-            credential.public_key_pem,
+            load_service_verification_key(credential.public_key_pem),
             algorithms=["RS256"],
             issuer=credential.issuer,
             audience=credential.audience,
