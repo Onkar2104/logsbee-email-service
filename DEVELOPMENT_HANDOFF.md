@@ -1346,58 +1346,53 @@ Begin development now.
 # Progress checkpoint
 
 ## Current state
-- Current phase: Phase 2 — Database and authentication (core implemented; phase not complete).
-- Current subtask: Finish service-client/key registration tooling and close remaining Phase 2 requirements.
+- Current phase: Phase 3 — Email providers (provider adapter foundation implemented; phase incomplete).
+- Current subtask: Add SMTP adapter coverage, provider payload/error cases, then complete the remaining Phase 3 provider requirements.
 - Git branch: `feature/email-service`, branched from clean `main`.
-- Recent commits: `202dcca Initialize email service application foundation`; initial commit `8d484d0`.
-- Working tree: Phase 2 implementation changes are pending a verified checkpoint commit.
-- Python 3.12.10 virtual environment: `.venv`; use `.\.venv\Scripts\python.exe` and matching executable scripts.
-- Dependencies installed into `.venv` via `requirements-dev.txt`.
-- No database server is running or configured for integration checks.
+- Recent commits: `04ce7b9 Add service client authentication foundation`; `202dcca Initialize email service application foundation`; initial `8d484d0`.
+- Working tree: Phase 3 provider adapter files and CLI additions are uncommitted but pass tests, lint, and type checks.
+- Python 3.12.10 virtual environment: `.venv`; use `.\.venv\Scripts\python.exe` explicitly.
+- Dependencies are installed in `.venv` from `requirements-dev.txt`.
+- PostgreSQL and provider servers are not running; no live integrations have been tested.
 
-## Phase 1 — completed
-- FastAPI app factory, Pydantic settings, typed `/health` and `/ready` endpoints.
-- Async SQLAlchemy engine/session, async Alembic environment and base metadata.
-- Optional local PostgreSQL and Mailpit compose services; `.env.example`, package/test/tool setup, README quick start.
-- Verified `.venv` interpreter and pip are Python 3.12.
-- Phase 1 checks: pytest 2 passed; Ruff passed; mypy passed. No PostgreSQL connection test.
+## Phase 1 — complete
+FastAPI app factory, settings, health/readiness endpoints, async SQLAlchemy/Alembic configuration, local optional PostgreSQL/Mailpit compose setup, README quick start, dependency and test configuration. Phase 1 verification: 2 tests passed; Ruff and mypy passed.
 
-## Phase 2 — implemented so far
-- SQLAlchemy `service_clients` and `service_public_keys` models with UUID IDs, UTC-aware timestamps, unique issuer/service/key IDs, key foreign key, active and revocation fields, and product/permission allowlists.
-- Alembic revision `0001_service_credentials` creates the two tables without touching existing data.
-- Strict RS256 token verification checks `kid`, signature, issuer, audience, subject, expiry, issued-at, not-before when present, authorized product, permission types and scope allowlist.
-- FastAPI bearer dependency resolves a local public key and checks client/key activation; permission dependency helper is available.
-- Tests generate ephemeral RSA credentials and cover a valid token, unauthorized product, inactive client, and expired token.
-- Phase 2 verification: pytest 6 passed; Ruff passed; mypy passed (17 source files); `alembic heads` reports `0001_service_credentials`; `alembic upgrade head --sql` emitted the expected PostgreSQL DDL without a database connection.
+## Phase 2 — core implementation; remaining work
+Implemented service-client and rotatable public-key SQLAlchemy models; migration `0001_service_credentials`; RS256 validation for key ID, algorithm, signature, issuer, audience, subject, exp/iat/nbf, product, and authorized permissions; DB-backed bearer and permission dependencies; local registration and JWT generation scripts. Generated-key tests cover valid tokens, product rejection, inactive client, expiration, and lifetime boundaries. Remaining: public-key cache and rotation behavior tests, comprehensive typed API error schemas/OpenAPI response wiring, activation/revocation operational workflow, and live PostgreSQL migration test.
 
-## Phase 2 — remaining
-- Local CLI for service client/key registration and test JWT generation.
-- Public-key caching/rotation validation and configurable token lifetime; database activation/revocation management commands.
-- Typed API error foundation needs integration into request flows and tests.
-- Live PostgreSQL migration application not verified because PostgreSQL/Docker availability is unknown.
+## Phase 3 — core adapters implemented; remaining work
+- `EmailProvider` interface and normalized provider failure kinds (`permanent`, `retryable`, `ambiguous`).
+- Mailjet, Brevo, Resend HTTP adapters; async HTTPX client reuse, configured timeouts, API credential settings, request/response mapping.
+- SMTP adapter supports `none`, `starttls`, and `ssl`; uses `asyncio.to_thread`; mock provider avoids external delivery.
+- Provider factory uses `EMAIL_PROVIDER` and validates required selected-provider credentials.
+- HTTP timeout failures are explicitly ambiguous; status classes distinguish retryable and permanent responses.
+- Tests use generated inputs/HTTPX mock transports; they do not send real email.
+- Current verification after provider slice: pytest 15 passed with one upstream Starlette/httpx deprecation warning; Ruff passed; mypy passed (29 source files).
+- Remaining: SMTP mocked delivery tests, provider payload/auth assertions, SMTP connection handling validation, provider rate limiting/usage/health, circuit breaker and safe failover (later Phase 6), live provider tests.
 
-## Phase 3–9
-Not started. Provider adapters, queue/worker, templates and email APIs, encryption/retention, metrics/performance, CI and complete README remain pending. Continue automatically through the approved requirements in this file.
+## Phases 4–9
+Not started. Durable email queue, worker, templates, email APIs, encryption/retention, metrics/performance, CI and complete README remain pending. Continue automatically through the approved requirements above.
 
 ## Key files
-- `app/core/settings.py`: settings.
-- `app/database/base.py`, `app/database/session.py`: database foundation.
-- `app/models/service_client.py`, `app/models/service_public_key.py`: client/key models.
-- `app/services/service_authentication.py`, `app/api/authentication.py`: JWT validation and FastAPI auth dependency.
-- `alembic/versions/0001_add_service_client_credentials.py`: first migration.
-- `tests/test_service_authentication.py`: generated-key token tests.
-- `DEVELOPMENT_HANDOFF.md`: this entire file contains the verbatim approved request followed by this progress section.
+- App foundation: `app/main.py`, `app/core/settings.py`, `app/api/health.py`, `app/database/`.
+- Authentication: `app/models/`, `app/services/service_authentication.py`, `app/api/authentication.py`, `alembic/versions/0001_add_service_client_credentials.py`.
+- Local service credentials: `scripts/register_service_client.py`, `scripts/create_service_token.py`.
+- Providers: `app/providers/`.
+- Tests: `tests/test_health.py`, `tests/test_service_authentication.py`, `tests/test_email_providers.py`.
+- `.env.example` contains provider variable names with blank values; no credentials.
 
-## Security, constraints, and known issues
-- `.env`, local env files, `*.pem`, and `*.key` are ignored. No secrets or real tokens were added.
-- Token verification is local and currently queries the database for each request; public-key cache is not implemented.
-- Exactly-once delivery and provider integration are not implemented yet.
-- No other LogsBee repository was modified. No deployment or merge occurred.
-- The current README is only a phased quick start and is not the final required documentation.
-- Pytest reports one upstream Starlette/httpx deprecation warning; all checks otherwise pass.
+## Security and restrictions
+`.env`, local env files, `*.pem`, and `*.key` are ignored. No real secrets, tokens, or email content were added. No other LogsBee repository was changed. No deployment or merge occurred. Exactly-once delivery, retention, suppression, and queue-level encryption remain unimplemented.
 
-## Next implementation task
-Complete Phase 2 registration and test-token commands, API error response schemas, safe public-key cache/rotation behavior, and tests for required/invalid claims and permission rejection. Then rerun pytest, Ruff, mypy, and Alembic offline SQL generation. Update this checkpoint and commit verified phase work before moving to Phase 3.
+## Known issues and blockers
+- No PostgreSQL/Docker availability check yet; database connectivity and migration application remain unverified.
+- README is currently a quick start and phased status, not final documentation.
+- One upstream Starlette warning says using httpx with `starlette.testclient` is deprecated; tests pass.
+- Live provider credentials are unavailable/not configured; no successful live-delivery claim is made.
+
+## Exact next task
+Add mocked SMTP and adapter request/response tests. Inspect provider payload correctness and error classification, fix any findings, rerun pytest/Ruff/mypy, and commit the verified provider checkpoint. Then finish provider health/rate controls as appropriate and continue to Phase 4 queue/worker implementation.
 
 ## Resume instructions
-Read all approved requirements above before editing. Verify branch/status/commit and preserve uncommitted changes. Use `.venv` explicitly. Continue from the exact next task above and proceed phase by phase. If another conversation is needed, use the exact continuation prompt from Section 28.4.
+Read all approved requirements above. Verify current Git branch/status/log and preserve uncommitted work. Use `.venv` explicitly. Continue from the exact task above and proceed through the remaining phases. If a new conversation is needed, use the verbatim continuation prompt in Section 28.4.

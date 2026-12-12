@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = "postgresql+psycopg://logsbee_email:change-me@localhost:5432/logsbee_email"
     email_provider: str = "smtp"
+    email_provider_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
     email_failover_enabled: bool = False
     email_failover_providers: list[str] = Field(
         default_factory=lambda: ["mailjet", "brevo", "resend"]
@@ -36,6 +37,10 @@ class Settings(BaseSettings):
     smtp_from_email: str = "no-reply@example.test"
     smtp_from_name: str = "LogsBee"
     email_encryption_key: str = ""
+    mailjet_api_key: str = ""
+    mailjet_api_secret: str = ""
+    brevo_api_key: str = ""
+    resend_api_key: str = ""
 
     @field_validator("email_provider")
     @classmethod

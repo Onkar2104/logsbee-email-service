@@ -1,5 +1,6 @@
 """Tests for strict RS256 service token verification."""
 
+import argparse
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -8,6 +9,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services.service_authentication import ServiceCredential, verify_service_token
+from scripts.create_service_token import parse_lifetime_seconds
 
 
 @pytest.fixture
@@ -97,4 +99,10 @@ def test_verify_service_token_rejects_expired_token(
 
     with pytest.raises(PermissionError, match="invalid or expired"):
         verify_service_token(token, service_credential)
+
+
+@pytest.mark.parametrize("lifetime_seconds", ["59", "3601", "not-a-number"])
+def test_parse_lifetime_seconds_rejects_out_of_range_values(lifetime_seconds: str) -> None:
+    with pytest.raises((ValueError, argparse.ArgumentTypeError)):
+        parse_lifetime_seconds(lifetime_seconds)
 
