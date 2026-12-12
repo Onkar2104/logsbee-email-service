@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, cast
 from uuid import UUID
 
 import jwt
@@ -51,27 +51,41 @@ async def authenticate_service(
         raise HTTPException(status_code=401, detail="Service token is invalid") from error
 
     query = (
-        select(ServiceClient, ServicePublicKey)
+        select(
+            ServiceClient.id.label("client_id"),
+            ServiceClient.service_name.label("service_name"),
+            ServiceClient.token_issuer.label("token_issuer"),
+            ServiceClient.token_audience.label("token_audience"),
+            ServiceClient.authorized_products.label("authorized_products"),
+            ServiceClient.authorized_permissions.label("authorized_permissions"),
+            ServiceClient.is_active.label("service_is_active"),
+            ServicePublicKey.key_id.label("key_id"),
+            ServicePublicKey.public_key_pem.label("public_key_pem"),
+            ServicePublicKey.is_active.label("key_is_active"),
+            ServicePublicKey.revoked_at.label("key_revoked_at"),
+        )
         .join(ServicePublicKey, ServicePublicKey.service_client_id == ServiceClient.id)
         .where(ServicePublicKey.key_id == key_id)
     )
     with STAGE_DURATION.labels("service_lookup").time():
         result = await database_session.execute(query)
-    client_and_key = result.first()
-    if client_and_key is None:
+    credential_row = result.mappings().first()
+    if credential_row is None:
         raise HTTPException(status_code=401, detail="Service token key is not registered")
 
-    service_client, public_key = client_and_key
     credential = ServiceCredential(
-        service_name=service_client.service_name,
-        issuer=service_client.token_issuer,
-        audience=service_client.token_audience,
-        key_id=public_key.key_id,
-        public_key_pem=public_key.public_key_pem,
-        authorized_products=frozenset(service_client.authorized_products),
-        authorized_permissions=frozenset(service_client.authorized_permissions),
-        is_active=service_client.is_active,
-        is_key_active=public_key.is_active and public_key.revoked_at is None,
+        service_name=cast(str, credential_row["service_name"]),
+        issuer=cast(str, credential_row["token_issuer"]),
+        audience=cast(str, credential_row["token_audience"]),
+        key_id=cast(str, credential_row["key_id"]),
+        public_key_pem=cast(str, credential_row["public_key_pem"]),
+        authorized_products=frozenset(cast(list[str], credential_row["authorized_products"])),
+        authorized_permissions=frozenset(
+            cast(list[str], credential_row["authorized_permissions"])
+        ),
+        is_active=cast(bool, credential_row["service_is_active"]),
+        is_key_active=cast(bool, credential_row["key_is_active"])
+        and credential_row["key_revoked_at"] is None,
     )
     try:
         settings = get_settings()
@@ -88,7 +102,7 @@ async def authenticate_service(
         if error.__cause__ is not None:
             raise HTTPException(status_code=401, detail="Service token is invalid") from None
         raise HTTPException(status_code=403, detail=str(error)) from error
-    client_id = service_client.id
+    client_id = cast(UUID, credential_row["client_id"])
     await consume_request_allowance(database_session, client_id)
     return replace(identity, client_id=client_id)
 
