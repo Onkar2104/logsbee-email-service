@@ -1347,9 +1347,9 @@ Begin development now.
 
 ## Current state — 13 December 2026
 
-- Branch: `feature/email-service`. Phase 4 checkpoint `b769d2b`, following `3facb1b`. The verified Phase 5 checkpoint commit contains this update.
+- Branch: `feature/email-service`. Phase 5 checkpoint `ef3f472` and Phase 4 checkpoint `b769d2b`. The verified Phase 6 API checkpoint commit contains this update.
 - Python: 3.12.10 in the existing `.venv`. Use `.\.venv\Scripts\python.exe` and the matching tool executables.
-- Phase 5 templates and branding are verified. Phase 6 email APIs and delivery management are next. Existing-server migration and test commands still need valid local URLs.
+- Phase 6 email APIs are implemented and verified at this checkpoint. Continue Phase 6 with provider delivery management. Existing-server migration and test commands still need valid local URLs.
 - Phase 1 delivered FastAPI startup, `/health`, `/ready`, async SQLAlchemy, and Alembic. Phase 2 delivered the credential models, RS256 verification and local scripts. Key cache, activation/revocation workflow, token limits, and typed errors still need refinement. Phase 3 delivered Mailjet, Brevo, Resend, SMTP, and mock adapters with pacing and HTTP client reuse. Live provider delivery remains unverified.
 
 ## Local PostgreSQL and Phase 4
@@ -1372,8 +1372,8 @@ Begin development now.
 
 ## Next task and remaining acceptance work
 
-1. Start from Phase 6 email submission, retrieval, cancellation and manual retry APIs with typed response contracts; preserve product and client isolation.
-2. Finish Phase 6 APIs, product isolation, typed Swagger responses, provider circuit breaker, failover, authenticated webhooks, suppression, and usage.
+1. Continue Phase 6 by adding a circuit breaker, provider usage and health tracking, and safe failover. Start in `app/providers/` and `app/workers/email_worker.py`. Persist each provider attempt separately and quarantine ambiguous responses. Then add authenticated provider webhook reconciliation, suppression, provider endpoints, and complete Swagger response examples.
+2. Add PostgreSQL and mocked provider coverage for the remaining Phase 6 cases. Run pytest with `--require-postgres`, Ruff and mypy before the next phase.
 3. Finish Phase 7 encryption rotation, protection and retention maintenance, Phase 8 monitoring and performance tests, and Phase 9 CI, documentation and final verification.
 4. When corrected URLs are saved, run the four guarded check/upgrade commands in README and `python -m pytest -m postgres --require-postgres -q` against the user's separate test database. Do not enter credentials into tool arguments or handoff notes.
 5. Continue using this file and the exact continuation prompt in Section 28.4. No merge or deployment has occurred.
@@ -1383,3 +1383,11 @@ Begin development now.
 - `app/services/email_templates.py` implements 11 templates each for LogsBee and DocsBee. English version 1 is available through the shared Jinja layouts in `app/templates/shared/`. Both HTML and plain text are supported. Untrusted HTML is escaped, links require HTTPS, and OTP variables and expiry durations are validated. Product branding names, hex colors and optional HTTPS logo URLs are configurable.
 - `GET /api/v1/templates` and `POST /api/v1/templates/preview` use the caller's signed product and `template:read` permission. Preview responses prohibit caching and do not enqueue an email. Unified API response contracts and error examples are pending in Phase 6.
 - Pytest passed **34 tests** against the disposable `logsbee_email_test` with both migrations applied, including all existing PostgreSQL tests. Without a test URL, 28 passed and six skipped. Ruff and mypy passed (40 source files).
+
+## Phase 6 email API checkpoint
+
+- Implemented `POST /api/v1/emails/send` and `/bulk`, `GET /api/v1/emails` and `/{email_id}`, and `POST /api/v1/emails/{email_id}/cancel` and `/retry`. Submission responds with HTTP 202 after commit. Status pagination uses a cursor and routes constrain reads and updates to the authorized product and client.
+- Added typed success and error envelopes for email routes, validation and database error handling, and stricter signed JWT lifetime checks. OTP requests get critical priority and require explicit expiration. Manual retry advances an eligible existing retry with retained ciphertext. A terminal email requires a fresh authorized request.
+- The test suite covers the new API flow against migrated PostgreSQL using a mock provider and temporary test schema. Latest result: **35 passed** on the disposable `logsbee_email_test` database, including seven PostgreSQL cases. With no test URL, 28 passed and seven skipped. Ruff passed and mypy reported no issues in 41 source files, with the existing Starlette/httpx test warning.
+- User's existing server still rejects the configured development login. `env/.env.test` remains absent. No migrations were applied to the user's two databases. Recheck both URL configurations when the user has saved them.
+- This is a Phase 6 subtask checkpoint. Safe failover, circuit breaker persistence, provider status/usage, provider event authentication and replay protection, suppression, metrics, retention and final verification remain. Start with provider selection and per-attempt state as described above.

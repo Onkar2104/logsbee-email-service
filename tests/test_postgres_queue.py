@@ -9,17 +9,22 @@ from uuid import UUID, uuid4
 
 import pytest
 from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
 from psycopg import AsyncConnection
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
+from app.api.authentication import authenticate_service
+from app.api.emails import get_email_queue
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import get_settings
 from app.database.local_database import load_local_database_url
+from app.database.session import get_database_session
+from app.main import create_app
 from app.models import QueuedEmail, ServiceClient, WorkerHeartbeat
 from app.models.email_queue import EmailPriority, EmailStatus
 from app.providers.base import EmailContent, ProviderFailureKind
@@ -31,6 +36,7 @@ from app.services.email_queue import (
     IdempotencyConflict,
     RetryPolicy,
 )
+from app.services.service_authentication import ServiceIdentity
 from app.workers.email_worker import EmailWorker
 
 pytestmark = pytest.mark.postgres
@@ -198,7 +204,8 @@ async def test_notify_after_commit(
 
 
 async def test_queue_discards_payload_if_claim_expires_before_delivery(
-    queue: EmailQueue, submission: EmailSubmission,
+    queue: EmailQueue,
+    submission: EmailSubmission,
 ) -> None:
     email_id = await submit(queue, submission)
     claim = await queue.claim()
@@ -252,3 +259,60 @@ async def test_worker_polls_scheduled_email_and_records_heartbeat(
     finally:
         worker.stop()
         await asyncio.gather(delivery, maintenance)
+
+
+async def test_email_api_commits_idempotent_submissions_and_keeps_ownership(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+) -> None:
+    identity = ServiceIdentity(
+        "queue-test",
+        "logsbee",
+        frozenset({"email:send", "email:read", "email:manage"}),
+        "queue-test",
+        "test-key",
+        submission.service_client_id,
+    )
+
+    async def database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[authenticate_service] = lambda: identity
+    app.dependency_overrides[get_email_queue] = lambda: queue
+    app.dependency_overrides[get_database_session] = database_session
+    request = {
+        "idempotency_key": "first-api-email",
+        "recipient": "test@example.com",
+        "template_name": "welcome",
+    }
+    prefix = "/api/v1/emails"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(f"{prefix}/send", json=request)
+        assert response.status_code == 202
+        email_id = response.json()["data"]["email_id"]
+        duplicate = await client.post(f"{prefix}/send", json=request)
+        assert duplicate.status_code == 202 and duplicate.json()["data"]["email_id"] == email_id
+        conflict = await client.post(
+            f"{prefix}/send", json={**request, "recipient": "other@example.com"}
+        )
+        assert conflict.status_code == 409 and conflict.json()["code"] == "CONFLICT"
+        bulk = await client.post(
+            f"{prefix}/bulk", json={"emails": [{**request, "idempotency_key": "second-api-email"}]}
+        )
+        assert bulk.status_code == 202
+        page = await client.get(prefix, params={"limit": 1})
+        cursor = page.json()["data"]["next_cursor"]
+        second_page = await client.get(prefix, params={"cursor": cursor, "limit": 1})
+        assert second_page.json()["data"]["emails"][0]["email_id"] == email_id
+        other_product = replace(identity, product="docsbee")
+        app.dependency_overrides[authenticate_service] = lambda: other_product
+        assert (await client.get(f"{prefix}/{email_id}")).status_code == 404
+        app.dependency_overrides[authenticate_service] = lambda: identity
+        cancel = await client.post(f"{prefix}/{email_id}/cancel")
+        assert cancel.status_code == 200 and cancel.json()["data"]["status"] == "cancelled"
+        assert (await client.post(f"{prefix}/{email_id}/retry")).status_code == 409
+        schema = (await client.get("/openapi.json")).json()
+        responses = schema["paths"][f"{prefix}/send"]["post"]["responses"]
+        assert set(responses) >= {"202", "401", "403", "409", "422", "503"}

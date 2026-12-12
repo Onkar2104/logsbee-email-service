@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 import jwt
 from jwt import InvalidTokenError
@@ -16,6 +17,7 @@ class ServiceIdentity:
     permissions: frozenset[str]
     subject: str
     key_id: str
+    client_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,11 @@ class ServiceCredential:
 
 
 def verify_service_token(
-    token: str, credential: ServiceCredential, *, clock_tolerance_seconds: int = 30
+    token: str,
+    credential: ServiceCredential,
+    *,
+    clock_tolerance_seconds: int = 30,
+    maximum_lifetime_seconds: int = 300,
 ) -> ServiceIdentity:
     """Verify signature and required claims, then enforce configured service scopes."""
     if not credential.is_active or not credential.is_key_active:
@@ -52,7 +58,18 @@ def verify_service_token(
             leeway=clock_tolerance_seconds,
             options={"require": ["iss", "aud", "sub", "exp", "iat"]},
         )
-    except InvalidTokenError as error:
+        issued_at = claims["iat"]
+        expires_at = claims["exp"]
+        not_before = claims.get("nbf", issued_at)
+        if (
+            type(issued_at) is not int
+            or type(expires_at) is not int
+            or type(not_before) is not int
+            or not_before >= expires_at
+            or not 0 < expires_at - issued_at <= maximum_lifetime_seconds
+        ):
+            raise InvalidTokenError("Invalid token lifetime")
+    except (InvalidTokenError, OverflowError, TypeError, ValueError) as error:
         raise PermissionError("Service token is invalid or expired") from error
 
     product = claims.get("product")
@@ -76,4 +93,3 @@ def verify_service_token(
         subject=subject,
         key_id=credential.key_id,
     )
-

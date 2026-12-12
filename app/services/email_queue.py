@@ -285,18 +285,33 @@ class EmailQueue:
                 else:
                     close_email(email, EmailStatus.QUEUED, now)
 
-    async def cancel(self, session: AsyncSession, email_id: UUID, product: str) -> bool:
-        email = await session.scalar(
-            select(QueuedEmail)
-            .where(QueuedEmail.id == email_id, QueuedEmail.product == product)
-            .with_for_update()
-        )
+    async def cancel(
+        self, session: AsyncSession, email_id: UUID, product: str, client_id: UUID | None = None
+    ) -> bool:
+        ownership = [QueuedEmail.id == email_id, QueuedEmail.product == product]
+        if client_id is not None:
+            ownership.append(QueuedEmail.service_client_id == client_id)
+        email = await session.scalar(select(QueuedEmail).where(*ownership).with_for_update())
         if email is None or email.status not in PENDING_EMAIL_STATUSES:
             return False
         now = datetime.now(UTC)
         expired = email.expires_at is not None and email.expires_at <= now
         close_email(email, EmailStatus.EXPIRED if expired else EmailStatus.CANCELLED, now)
         return not expired
+
+    async def retry(self, session: AsyncSession, email: QueuedEmail) -> bool:
+        """Bring forward a retry that still has an encrypted payload."""
+        now = datetime.now(UTC)
+        if (
+            email.status != EmailStatus.RETRYING
+            or email.payload is None
+            or (email.expires_at is not None and email.expires_at <= now)
+        ):
+            return False
+        email.available_at = now
+        email.updated_at = now
+        await session.execute(select(func.pg_notify(QUEUE_CHANNEL, "")))
+        return True
 
     async def heartbeat(self, worker_id: UUID, concurrency: int) -> None:
         async with self.sessions.begin() as session:

@@ -1,9 +1,14 @@
 """FastAPI application factory and ASGI application."""
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException
 
+from app.api.emails import router as email_router
 from app.api.health import router as health_router
 from app.api.templates import router as template_router
+from app.core.errors import handle_database_error, handle_http_error, handle_validation_error
 from app.core.settings import get_settings
 
 
@@ -17,6 +22,10 @@ def create_app() -> FastAPI:
     )
     application.include_router(health_router)
     application.include_router(template_router)
+    application.include_router(email_router)
+    application.add_exception_handler(HTTPException, handle_http_error)
+    application.add_exception_handler(RequestValidationError, handle_validation_error)
+    application.add_exception_handler(SQLAlchemyError, handle_database_error)
     return application
 
 

@@ -74,5 +74,19 @@ available while any queued emails encrypted with it remain.
 
 ## Development status
 
-This repository is being implemented in phases. The health API and configuration foundation are available first; queue submission, authentication, providers, and worker commands will be documented as those features land. See [DEVELOPMENT_HANDOFF.md](DEVELOPMENT_HANDOFF.md) for the complete approved requirements and verified progress.
+The API and worker run as separate processes. Signed service tokens authorize
+template and email requests for the registered product. Use `logsbee` or
+`docsbee` as the product when registering a local client. The
+`template:read`, `email:send`, `email:read`, and `email:manage` permissions
+control the corresponding routes. Use the local registration and token
+commands under `scripts/` to create a development credential.
+
+For `POST /api/v1/emails/send`, submit a template name, a recipient, and an
+idempotency key unique to the caller and product. Bulk submission takes a list
+of the same objects under `emails`. HTTP 202 confirms a durable queue record.
+The worker records provider acceptance separately from confirmed delivery.
+
+The handoff tracks the current implementation and pending provider
+reconciliation, maintenance, monitoring, and final verification.
+[Development handoff](DEVELOPMENT_HANDOFF.md)
 

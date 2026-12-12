@@ -1,6 +1,7 @@
 """FastAPI dependencies for service-to-service authentication."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated
 
 import jwt
@@ -36,7 +37,11 @@ async def authenticate_service(
     try:
         token_header = jwt.get_unverified_header(credentials.credentials)
         key_id = token_header.get("kid")
-        if not isinstance(key_id, str):
+        if (
+            not isinstance(key_id, str)
+            or not 0 < len(key_id) <= 128
+            or token_header.get("alg") != "RS256"
+        ):
             raise ValueError("Token key identifier is missing")
     except (jwt.InvalidTokenError, ValueError) as error:
         raise HTTPException(status_code=401, detail="Service token is invalid") from error
@@ -64,13 +69,20 @@ async def authenticate_service(
         is_key_active=public_key.is_active and public_key.revoked_at is None,
     )
     try:
-        return verify_service_token(
+        settings = get_settings()
+        identity = verify_service_token(
             credentials.credentials,
             credential,
-            clock_tolerance_seconds=get_settings().service_token_clock_tolerance_seconds,
+            clock_tolerance_seconds=settings.service_token_clock_tolerance_seconds,
+            maximum_lifetime_seconds=settings.service_token_default_lifetime_seconds,
         )
     except PermissionError as error:
+        if isinstance(error.__cause__, jwt.ExpiredSignatureError):
+            raise HTTPException(status_code=401, detail="Service token has expired") from None
+        if error.__cause__ is not None:
+            raise HTTPException(status_code=401, detail="Service token is invalid") from None
         raise HTTPException(status_code=403, detail=str(error)) from error
+    return replace(identity, client_id=service_client.id)
 
 
 def require_service_permission(permission: str) -> Callable[..., ServiceIdentity]:
@@ -87,4 +99,3 @@ def require_service_permission(permission: str) -> Callable[..., ServiceIdentity
         return identity
 
     return check_permission
-
