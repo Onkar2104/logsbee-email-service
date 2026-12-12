@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import select
 
+from app.core.event_loop import create_event_loop
 from app.database.session import session_factory
 from app.models.service_client import ServiceClient
 from app.models.service_public_key import ServicePublicKey
@@ -34,7 +36,11 @@ async def register_service_client(
         serialization.PublicFormat.SubjectPublicKeyInfo,
     )
     private_key_path.parent.mkdir(parents=True, exist_ok=True)
-    private_key_path.write_bytes(private_bytes)
+    if private_key_path.suffix.lower() not in {".pem", ".key"}:
+        raise ValueError("Private key path must have a .pem or .key suffix")
+    descriptor = os.open(private_key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as destination:
+        destination.write(private_bytes)
     key_id = f"{service_name}-{uuid4().hex}"
 
     async with session_factory.begin() as session:
@@ -98,5 +104,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(), loop_factory=create_event_loop)
 

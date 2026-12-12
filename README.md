@@ -115,7 +115,25 @@ with the project interpreter. Switch the calling service to sign with the new ke
 `deactivate` actions take the service name. The database is checked on each authenticated request
 so disabling a service or revoking a key is effective even when the public key was cached.
 
-The handoff tracks the current implementation and pending provider
-reconciliation, maintenance, monitoring, and final verification.
+### Encryption rotation and retention
+
+Keep `EMAIL_INDEX_KEY` stable across rotations. For an existing install, initialize it
+to the original `EMAIL_ENCRYPTION_KEY` value so earlier idempotency and suppression
+entries still match. Put the new AES key in `EMAIL_ENCRYPTION_ROTATION_KEYS` as
+`2:<base64-key>`, then set `EMAIL_ENCRYPTION_ACTIVE_KEY_ID=2` for the API and worker.
+Keep older encryption keys until no stored payload uses those IDs.
+
+```powershell
+.\.venv\Scripts\python.exe -m app.jobs.email_maintenance rotate
+.\.venv\Scripts\python.exe -m app.jobs.email_maintenance cleanup
+```
+
+Both commands run in dry mode by default. Set `EMAIL_MAINTENANCE_ENABLED=true` and
+add `--apply` to write one batch. Repeat rotation after workers finish their in-flight attempts
+until no previous ciphertext remains. Cleanup expires queued payloads and removes completed
+metadata after the configured retention period, 90 days by default. A database advisory lock
+prevents simultaneous runs. Schedule cleanup independently of the email worker.
+
+The handoff records verification and the remaining work.
 [Development handoff](DEVELOPMENT_HANDOFF.md)
 

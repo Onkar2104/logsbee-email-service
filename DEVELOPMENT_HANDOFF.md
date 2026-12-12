@@ -1344,9 +1344,9 @@ Begin development now.
 
 ## Current state
 
-- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). The current commit includes the Phase 6 provider work.
+- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). Phase 6 provider and authentication checkpoint `5046085`. The current commit includes Phase 7 security and maintenance.
 - Existing .venv uses Python 3.12.10. Use its explicit interpreter and executable tools.
-- Phase 6 provider delivery and credential management are implemented. Continue with Phase 7 encryption rotation, rate limits, request protection, and maintenance. Phases 8 and 9 remain.
+- Phase 7 security and maintenance are verified. Continue Phase 8 monitoring, readiness, timing, and measured concurrency, then Phase 9.
 - The complete approved requirements above were restored from the original paste and saved as UTF-8.
 
 ## Local databases and actual verification
@@ -1366,6 +1366,14 @@ Begin development now.
 
 ## Resume
 
-1. Implement Phase 7 AES key rotation while preserving old ciphertext and idempotency/suppression hashes. Add cleanup and retention jobs with advisory locks, dry run, and batched deletion. Add service rate limiting and request size controls.
+1. Implement Phase 8 authenticated Prometheus metrics, structured timings, request IDs, database readiness, and automated 10/50/100 request load tests on the existing test database.
 2. Run the complete required PostgreSQL regression suite, Ruff, and mypy after the phase. Use the existing test database only. Do not start a separate PostgreSQL instance unless specifically approved.
 3. Finish Phase 8 monitoring and measured concurrency, then Phase 9 CI and documentation; complete the report required by Section 27. Update this handoff after meaningful subtasks and use Section 28.4 when a context handoff is required.
+
+## Phase 7 security and retention checkpoint
+
+- Added AES envelope key IDs and a rotation key ring. Existing version 1 ciphertext and keyed suppression/idempotency hashes remain compatible. The stable index key can be configured separately when retiring the original encryption key.
+- Added a shared PostgreSQL rate limit per service and per UTC minute, with Retry-After on HTTP 429, and a byte limit applied before request JSON is parsed. Local registration uses exclusive private-key file creation and the Windows-compatible event loop.
+- The `app.jobs.email_maintenance` command supports dry runs, bounded batches, and advisory locking. It expires pending payloads, retires completed metadata after 90 days by default, cleans old provider/counter/heartbeat data, and re-encrypts pending payloads on demand. Active and unresolved delivery records are preserved. Environment comments and README document key rotation and maintenance.
+- Applied `0005_service_request_limits` to both approved databases. The revision creates `service_request_limits` and the email history cleanup index. A guarded dry run on development completed with no records selected and no cleanup applied.
+- `python -m pytest -q --require-postgres` passed **43 tests** against the existing `logsbee_email_test`. New tests cover rate-limit concurrency, body limits, cleanup dry run, retention, advisory locking, and encryption rotation. Ruff and mypy passed for 50 source files.

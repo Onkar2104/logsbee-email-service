@@ -16,6 +16,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from psycopg import AsyncConnection
 from sqlalchemy import create_engine, select, text, update
@@ -25,13 +26,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
-from app.api import provider_webhooks
+from app.api import authentication, provider_webhooks
 from app.api.authentication import authenticate_service
 from app.api.emails import get_email_queue
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import get_settings
 from app.database.local_database import load_local_database_url
 from app.database.session import get_database_session
+from app.jobs.email_maintenance import MAINTENANCE_LOCK, EmailMaintenance
 from app.main import create_app
 from app.models import EmailAttempt, QueuedEmail, ServiceClient, ServicePublicKey, WorkerHeartbeat
 from app.models.email_queue import EmailPriority, EmailStatus
@@ -517,3 +519,85 @@ async def test_signed_requests_observe_rotation_revocation_and_activation(
             service = await session.get_one(ServiceClient, submission.service_client_id)
             service.is_active = False
         assert await request(new_token) == 403
+
+
+async def test_retention_dry_run_rotation_and_lock(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+) -> None:
+    legacy_key = secrets.token_urlsafe(32) + "="
+    rotation_key = secrets.token_urlsafe(32) + "="
+    queue.encryption = PayloadEncryption(legacy_key)
+    active_email = await submit(queue, submission)
+    deleted_email = await submit(queue, replace(submission, idempotency_key="old-complete"))
+    unknown_email = await submit(queue, replace(submission, idempotency_key="old-unknown"))
+    expired_email = await submit(queue, replace(submission, idempotency_key="expired"))
+    now = datetime.now(UTC)
+    async with queue.sessions.begin() as session:
+        stale = now - timedelta(days=91)
+        for email_id, status in (
+            (deleted_email, EmailStatus.DELIVERED),
+            (unknown_email, EmailStatus.DELIVERY_UNKNOWN),
+        ):
+            await session.execute(
+                update(QueuedEmail)
+                .where(QueuedEmail.id == email_id)
+                .values(status=status, updated_at=stale, payload=None)
+            )
+        await session.execute(
+            update(QueuedEmail)
+            .where(QueuedEmail.id == expired_email)
+            .values(expires_at=now - timedelta(seconds=1))
+        )
+    settings = get_settings().model_copy(
+        update={
+            "email_encryption_key": legacy_key,
+            "email_encryption_active_key_id": 2,
+            "email_encryption_rotation_keys": f"2:{rotation_key}",
+        }
+    )
+    maintenance = EmailMaintenance(queue.sessions, settings)
+    async with queue.sessions.begin() as session:
+        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MAINTENANCE_LOCK})
+        assert not (await maintenance.run_batch(dry_run=False)).lock_acquired
+    dry_run = await maintenance.run_batch(dry_run=True)
+    assert dry_run.deleted_emails == 1 and dry_run.expired_payloads == 1
+    async with queue.sessions() as session:
+        assert await session.get(QueuedEmail, deleted_email) is not None
+    assert (await maintenance.run_batch(dry_run=False)).deleted_emails == 1
+    assert (await maintenance.run_batch(dry_run=False, task="rotate")).rotated_payloads == 1
+    async with queue.sessions() as session:
+        assert await session.get(QueuedEmail, deleted_email) is None
+        assert await session.get(QueuedEmail, unknown_email) is not None
+        expired = await session.get_one(QueuedEmail, expired_email)
+        active = await session.get_one(QueuedEmail, active_email)
+        assert expired.payload is None and expired.status == EmailStatus.EXPIRED
+        assert active.payload is not None and active.payload[0] == 2
+        rotated = PayloadEncryption.from_settings(settings)
+        assert b"A synthetic email" in rotated.decrypt(active.id, active.payload)
+        assert rotated.recipient_digest("a@example.test") == queue.encryption.recipient_digest(
+            "a@example.test"
+        )
+
+
+async def test_service_rate_limit_is_shared_across_database_sessions(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = get_settings().model_copy(update={"service_request_limit_per_minute": 2})
+    monkeypatch.setattr(authentication, "get_settings", lambda: settings)
+
+    async def consume_allowance() -> int:
+        async with queue.sessions() as session:
+            try:
+                await authentication.consume_request_allowance(
+                    session, submission.service_client_id
+                )
+            except HTTPException as error:
+                assert error.headers is not None and "Retry-After" in error.headers
+                return error.status_code
+            return 200
+
+    outcomes = await asyncio.gather(*(consume_allowance() for _ in range(4)))
+    assert sorted(outcomes) == [200, 200, 429, 429]

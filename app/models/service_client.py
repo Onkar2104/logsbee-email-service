@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, DateTime, String, func
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -35,3 +35,13 @@ class ServiceClient(Base):
     public_keys: Mapped[list["ServicePublicKey"]] = relationship(
         back_populates="service_client", cascade="all, delete-orphan"
     )
+
+
+class ServiceRequestLimit(Base):
+    __tablename__ = "service_request_limits"
+
+    service_client_id: Mapped[UUID] = mapped_column(
+        ForeignKey("service_clients.id", ondelete="CASCADE"), primary_key=True
+    )
+    minute: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True, index=True)
+    request_count: Mapped[int] = mapped_column(Integer)

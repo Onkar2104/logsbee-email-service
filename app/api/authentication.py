@@ -2,17 +2,20 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Annotated
+from uuid import UUID
 
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings import get_settings
 from app.database.session import get_database_session
-from app.models.service_client import ServiceClient
+from app.models.service_client import ServiceClient, ServiceRequestLimit
 from app.models.service_public_key import ServicePublicKey
 from app.services.service_authentication import (
     ServiceCredential,
@@ -20,7 +23,7 @@ from app.services.service_authentication import (
     verify_service_token,
 )
 
-service_bearer = HTTPBearer(auto_error=False)
+service_bearer = HTTPBearer(auto_error=False, bearerFormat="JWT")
 DatabaseSession = Annotated[AsyncSession, Depends(get_database_session)]
 BearerCredentials = Annotated[HTTPAuthorizationCredentials | None, Depends(service_bearer)]
 
@@ -82,7 +85,34 @@ async def authenticate_service(
         if error.__cause__ is not None:
             raise HTTPException(status_code=401, detail="Service token is invalid") from None
         raise HTTPException(status_code=403, detail=str(error)) from error
-    return replace(identity, client_id=service_client.id)
+    client_id = service_client.id
+    await consume_request_allowance(database_session, client_id)
+    return replace(identity, client_id=client_id)
+
+
+async def consume_request_allowance(database_session: AsyncSession, client_id: UUID) -> None:
+    now = datetime.now(UTC)
+    minute = now.replace(second=0, microsecond=0)
+    maximum = get_settings().service_request_limit_per_minute
+    counter = ServiceRequestLimit
+    statement = (
+        insert(counter)
+        .values(service_client_id=client_id, minute=minute, request_count=1)
+        .on_conflict_do_update(
+            index_elements=[counter.service_client_id, counter.minute],
+            set_={"request_count": counter.request_count + 1},
+            where=counter.request_count < maximum,
+        )
+        .returning(counter.request_count)
+    )
+    allowed = await database_session.scalar(statement)
+    await database_session.commit()
+    if allowed is None:
+        raise HTTPException(
+            status_code=429,
+            detail="Service request rate limit reached",
+            headers={"Retry-After": str(60 - now.second)},
+        )
 
 
 def require_service_permission(permission: str) -> Callable[..., ServiceIdentity]:

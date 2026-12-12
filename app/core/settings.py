@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     smtp_from_email: str = "no-reply@example.test"
     smtp_from_name: str = "LogsBee"
     email_encryption_key: str = ""
+    email_encryption_active_key_id: int = Field(default=1, ge=1, le=255)
+    email_encryption_rotation_keys: str = ""
+    email_index_key: str = ""
+    email_log_retention_days: int = Field(default=90, ge=7, le=3650)
+    email_maintenance_enabled: bool = False
+    email_maintenance_batch_size: int = Field(default=500, ge=1, le=5000)
+    email_api_max_body_bytes: int = Field(default=524288, ge=1024, le=10_485_760)
+    service_request_limit_per_minute: int = Field(default=300, ge=1, le=100_000)
     mailjet_api_key: str = ""
     mailjet_api_secret: str = ""
     brevo_api_key: str = ""

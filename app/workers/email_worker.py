@@ -196,7 +196,7 @@ async def wait_for_event(event: asyncio.Event, timeout: float) -> bool:
 
 async def main() -> None:
     settings = get_settings()
-    encryption = PayloadEncryption(settings.email_encryption_key)
+    encryption = PayloadEncryption.from_settings(settings)
     retry_policy = RetryPolicy(
         settings.email_max_retries,
         settings.email_retry_initial_seconds,

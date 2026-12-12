@@ -50,7 +50,7 @@ async def receive_provider_webhook(
     if len(events) > MAX_EVENT_COUNT or any(not isinstance(event, dict) for event in events):
         raise HTTPException(status_code=400, detail="Invalid webhook event batch")
     try:
-        encryption = PayloadEncryption(settings.email_encryption_key)
+        encryption = PayloadEncryption.from_settings(settings)
     except ValueError:
         raise HTTPException(
             status_code=503, detail="Webhook reconciliation is unavailable"

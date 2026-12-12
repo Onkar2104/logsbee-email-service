@@ -77,6 +77,7 @@ class QueuedEmail(Base):
             postgresql_where=text("status = 'processing'"),
         ),
         Index("ix_queued_emails_product_history", "product", "created_at", "id"),
+        Index("ix_queued_emails_updated_at", "updated_at", "id"),
         Index(
             "ix_queued_emails_pending_expiration",
             "expires_at",

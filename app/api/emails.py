@@ -33,7 +33,7 @@ EmailSender = Annotated[ServiceIdentity, Depends(require_service_permission("ema
 EmailReader = Annotated[ServiceIdentity, Depends(require_service_permission("email:read"))]
 EmailOperator = Annotated[ServiceIdentity, Depends(require_service_permission("email:manage"))]
 EmailPriorityName = Literal["normal", "high", "critical"]
-SUBMISSION_ERRORS = error_responses(400, 401, 403, 409, 422, 503)
+SUBMISSION_ERRORS = error_responses(400, 401, 403, 409, 413, 422, 429, 503)
 STATUS_ERRORS = error_responses(401, 403, 404, 409, 422, 503)
 
 
@@ -85,7 +85,7 @@ class EmailPage(BaseModel):
 def get_email_queue() -> EmailQueue:
     settings = get_settings()
     try:
-        encryption = PayloadEncryption(settings.email_encryption_key)
+        encryption = PayloadEncryption.from_settings(settings)
     except ValueError:
         raise HTTPException(status_code=503, detail="Email queue is unavailable") from None
     return EmailQueue(
