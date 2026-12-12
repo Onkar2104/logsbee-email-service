@@ -208,6 +208,7 @@ outside a local sink.
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q --require-postgres --cov=app --cov-report=term
 .\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s
+.\.venv\Scripts\python.exe -m scripts.performance_benchmark --repeat 3 --concurrency 10,50,100
 .\.venv\Scripts\python.exe -m ruff check .
 .\.venv\Scripts\python.exe -m mypy app scripts main.py
 .\.venv\Scripts\python.exe -m pip_audit --local --progress-spinner off
@@ -227,6 +228,15 @@ recipients and credentials are never metric labels. Operation histograms separat
 service lookup, token verification, rate-limit update/commit, queue insertion and queue commit.
 Pool gauges describe this API process only. Statement duration starts after pool checkout; the
 surrounding authenticated operation duration includes connection acquisition and statement work.
+
+`scripts.performance_benchmark` starts a loopback-only Uvicorn process using the application
+engine and configured pool. It creates a uniquely named schema inside the guarded local
+`logsbee_email_test` database, migrates that schema, generates synthetic credentials and email
+requests, samples aggregate PostgreSQL lock waits, and drops only that generated schema when the
+run ends. It reports per-request p50/p95/p99, throughput, response codes, pool peak/timeout
+metrics, and bounded operation timings. The default repeats three times at 10, 50 and 100
+concurrent requests. It does not contact an email provider. Do not run this command against a
+development or production database; it refuses any target other than local `logsbee_email_test`.
 
 For database failures, run the guarded `development check` or `test check` command and
 check role grants and URL encoding. If the worker cannot decrypt a payload, check that its

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from time import perf_counter
 from uuid import UUID, uuid4
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -48,6 +48,16 @@ DATABASE_POOL_CHECKINS = Counter(
 DATABASE_POOL_TIMEOUTS = Counter(
     "logsbee_email_database_pool_timeouts",
     "Database connection pool checkout timeouts",
+    registry=REGISTRY,
+)
+DATABASE_POOL_CHECKED_OUT_PEAK = Gauge(
+    "logsbee_email_database_pool_checked_out_peak",
+    "Highest local database pool checkout count since API process start",
+    registry=REGISTRY,
+)
+DATABASE_POOL_OVERFLOW_PEAK = Gauge(
+    "logsbee_email_database_pool_overflow_peak",
+    "Highest local database pool overflow since API process start",
     registry=REGISTRY,
 )
 logger = logging.getLogger("logsbee_email")

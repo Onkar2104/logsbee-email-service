@@ -1,19 +1,25 @@
 """Low-cardinality SQL and connection-pool instrumentation."""
 
+from threading import Lock
 from time import perf_counter
+from typing import cast
 
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, ExecutionContext
 from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.pool import ConnectionPoolEntry
+from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
 
 from app.core.observability import (
+    DATABASE_POOL_CHECKED_OUT_PEAK,
     DATABASE_POOL_CHECKINS,
     DATABASE_POOL_CHECKOUTS,
+    DATABASE_POOL_OVERFLOW_PEAK,
     DATABASE_STATEMENT_DURATION,
 )
 
-_STATEMENT_STARTED_KEY = "logsbee_email_statement_started_at"
+_POOL_PEAK_LOCK = Lock()
+_POOL_CHECKED_OUT_PEAK = 0
+_POOL_OVERFLOW_PEAK = 0
 
 
 def classify_statement(statement: str) -> str:
@@ -41,6 +47,7 @@ def classify_statement(statement: str) -> str:
 def instrument_database_engine(engine: AsyncEngine) -> None:
     """Install payload-free SQL duration and pool checkout counters once per engine."""
     sync_engine = engine.sync_engine
+    pool = cast(QueuePool, sync_engine.pool)
 
     @event.listens_for(sync_engine, "before_cursor_execute")
     def start_statement(
@@ -74,7 +81,13 @@ def instrument_database_engine(engine: AsyncEngine) -> None:
         connection_record: ConnectionPoolEntry,
         connection_proxy: object,
     ) -> None:
+        global _POOL_CHECKED_OUT_PEAK, _POOL_OVERFLOW_PEAK
         DATABASE_POOL_CHECKOUTS.inc()
+        with _POOL_PEAK_LOCK:
+            _POOL_CHECKED_OUT_PEAK = max(_POOL_CHECKED_OUT_PEAK, pool.checkedout())
+            _POOL_OVERFLOW_PEAK = max(_POOL_OVERFLOW_PEAK, max(0, pool.overflow()))
+            DATABASE_POOL_CHECKED_OUT_PEAK.set(_POOL_CHECKED_OUT_PEAK)
+            DATABASE_POOL_OVERFLOW_PEAK.set(_POOL_OVERFLOW_PEAK)
 
     @event.listens_for(sync_engine.pool, "checkin")
     def record_checkin(
