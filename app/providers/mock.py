@@ -18,4 +18,3 @@ class MockEmailProvider(EmailProvider):
             provider_name=self.provider_name,
             provider_message_id=f"mock-{len(self.sent_emails)}",
         )
-

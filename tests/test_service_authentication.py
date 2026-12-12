@@ -20,10 +20,14 @@ def signing_keys() -> tuple[str, str]:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode()
-    public_pem = private_key.public_key().public_bytes(
-        serialization.Encoding.PEM,
-        serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode()
+    public_pem = (
+        private_key.public_key()
+        .public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode()
+    )
     return private_pem, public_pem
 
 
@@ -84,9 +88,7 @@ def test_verify_service_token_rejects_inactive_service(
     signing_keys: tuple[str, str], service_credential: ServiceCredential
 ) -> None:
     token = make_token(signing_keys[0])
-    inactive_credential = ServiceCredential(
-        **{**service_credential.__dict__, "is_active": False}
-    )
+    inactive_credential = ServiceCredential(**{**service_credential.__dict__, "is_active": False})
 
     with pytest.raises(PermissionError, match="inactive"):
         verify_service_token(token, inactive_credential)
@@ -105,4 +107,3 @@ def test_verify_service_token_rejects_expired_token(
 def test_parse_lifetime_seconds_rejects_out_of_range_values(lifetime_seconds: str) -> None:
     with pytest.raises((ValueError, argparse.ArgumentTypeError)):
         parse_lifetime_seconds(lifetime_seconds)
-

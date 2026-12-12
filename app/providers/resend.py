@@ -47,4 +47,3 @@ class ResendProvider(HttpEmailProvider):
             headers=headers,
             payload=payload,
         )
-

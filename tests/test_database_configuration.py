@@ -25,7 +25,9 @@ def test_local_test_configuration_rejects_other_databases(
 
 def test_test_environment_uses_test_url_and_mock_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://127.0.0.1:5432/logsbee_email")
-    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql+psycopg://127.0.0.1:5432/logsbee_email_test")
+    monkeypatch.setenv(
+        "TEST_DATABASE_URL", "postgresql+psycopg://127.0.0.1:5432/logsbee_email_test"
+    )
     monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
     get_settings.cache_clear()
     try:

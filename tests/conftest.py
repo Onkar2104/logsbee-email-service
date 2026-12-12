@@ -2,9 +2,11 @@
 
 import asyncio
 import os
-import sys
+from collections.abc import Callable
 
 import pytest
+
+from app.core.event_loop import create_event_loop
 
 os.environ["APP_ENVIRONMENT"] = "test"
 
@@ -13,8 +15,5 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--require-postgres", action="store_true", help="Fail if PostgreSQL is absent")
 
 
-@pytest.fixture(scope="session")
-def event_loop_policy() -> asyncio.AbstractEventLoopPolicy:
-    if sys.platform == "win32":
-        return asyncio.WindowsSelectorEventLoopPolicy()
-    return asyncio.DefaultEventLoopPolicy()
+def pytest_asyncio_loop_factories() -> dict[str, Callable[[], asyncio.AbstractEventLoop]]:
+    return {"selector": create_event_loop}

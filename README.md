@@ -8,6 +8,23 @@ Standalone email API and PostgreSQL-backed delivery queue for LogsBee products. 
 - PostgreSQL 14 or later (database name: `logsbee_email`)
 - Docker is optional; it is only used for the local PostgreSQL and Mailpit examples.
 
+## Architecture
+
+FastAPI verifies the service token, renders a versioned Jinja template, and writes an AES-GCM
+encrypted queue record to PostgreSQL. A separate async worker uses PostgreSQL notifications
+and fallback polling to claim work. Prometheus metrics, Alembic migrations, and independent
+maintenance jobs use the same service database. HTTP adapters use HTTPX and SMTP uses
+the standard SMTP client in a background thread.
+
+| Path | Purpose |
+| --- | --- |
+| `app/api/` | API routes, service authentication, and monitoring |
+| `app/services/`, `app/templates/` | Delivery state, retries, templates, and branding |
+| `app/workers/`, `app/providers/` | Standalone worker and provider adapters |
+| `app/models/`, `alembic/` | SQLAlchemy models and the migration chain |
+| `app/jobs/`, `scripts/` | Maintenance, guarded database commands, and service credentials |
+| `tests/`, `.github/workflows/` | Regression tests and verification workflow |
+
 ## Local setup
 
 From PowerShell at the repository root:
@@ -24,6 +41,12 @@ Copy-Item .env.example .env
 ```
 
 The selected interpreter must be Python 3.12 and its path must be under `.venv`. Never put real credentials in `.env.example` or commit `.env`.
+
+On Linux, use `python3.12 -m venv .venv`, `source .venv/bin/activate`,
+`python -c "import sys; print(sys.executable)"`, and `python -m pip --version`.
+Then run `python -m pip install --upgrade pip`, `python -m pip install -r requirements-dev.txt`,
+and `cp .env.example .env`. Replace the PowerShell interpreter path in the remaining examples
+with `.venv/bin/python`.
 
 ## Local PostgreSQL
 
@@ -136,4 +159,69 @@ prevents simultaneous runs. Schedule cleanup independently of the email worker.
 
 The handoff records verification and the remaining work.
 [Development handoff](DEVELOPMENT_HANDOFF.md)
+
+## Local SMTP smoke test
+
+Start a local SMTP sink with `docker compose up -d mailpit` or use an existing one.
+Keep the worker configured for development and set these values in the ignored
+`.env` or development override file:
+
+```dotenv
+EMAIL_PROVIDER=smtp
+EMAIL_FAILOVER_ENABLED=false
+EMAIL_ALLOWED_RECIPIENT_DOMAINS=example.com
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_SECURITY=none
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_FROM_EMAIL=no-reply@example.test
+```
+
+Start the API and worker in separate shells. Register a service in development
+and save its private key in a protected local directory. The registration command
+prints only the key ID and the file location.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.register_service_client --service-name local-client --issuer local-client --product logsbee --permission email:send --permission email:read --private-key-path .\local-client.pem
+$serviceToken = .\.venv\Scripts\python.exe -m scripts.create_service_token --private-key-path .\local-client.pem --key-id '<registered-key-id>' --issuer local-client --subject local-client --product logsbee --permission email:send --permission email:read
+$body = @{
+    recipient = 'mailbox@example.com'
+    idempotency_key = 'mailpit-smoke-001'
+    template_name = 'welcome'
+} | ConvertTo-Json
+$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8090/api/v1/emails/send' -Headers @{Authorization="Bearer $serviceToken"} -ContentType 'application/json' -Body $body
+$emailId = $result.data.email_id
+Invoke-RestMethod -Uri "http://127.0.0.1:8090/api/v1/emails/$emailId" -Headers @{Authorization="Bearer $serviceToken"}
+```
+
+Open Mailpit at `http://127.0.0.1:8025`. The recorded SMTP status is `accepted` after
+the server accepts the message. Use a new idempotency key for a new message.
+For a real SMTP account, use the provider's host, port, verified TLS, and actual sender,
+with a development recipient allowlist. For Gmail, configure the account according to
+[Google's SMTP setup guidance](https://support.google.com/a/answer/176600).
+Keep SPF, DKIM, and DMARC configured through the chosen provider before sending mail
+outside a local sink.
+
+## Verification and monitoring
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q --require-postgres --cov=app --cov-report=term
+.\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m mypy app scripts main.py
+.\.venv\Scripts\python.exe -m pip_audit --local --progress-spinner off
+```
+
+`--require-postgres` fails the suite if the test database is missing. `/health` reports process
+liveness. `/ready` checks PostgreSQL and the queue schema. A service token with `metrics:read`
+can scrape `/metrics`. Enable `PERFORMANCE_TIMING_ENABLED` for logging with request IDs and
+timing fields. The request IDs are also returned in the `X-Request-ID` response header.
+The measured load results and known bottlenecks are in the development handoff.
+
+For database failures, run the guarded `development check` or `test check` command and
+check role grants and URL encoding. If the worker cannot decrypt a payload, check that its
+key ring matches the API and run a rotation dry run. If all provider circuits are open, inspect
+`/api/v1/providers/status` with the `provider:read` permission and verify provider availability
+before turning on a fallback.
 

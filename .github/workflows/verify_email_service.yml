@@ -1,0 +1,49 @@
+name: Verify email service
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: logsbee_email_test
+          # This database is isolated to the CI runner and lives only for the job.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d logsbee_email_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://postgres@127.0.0.1:5432/logsbee_email_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Create virtual environment and install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements-dev.txt
+      - name: Check code and migrations
+        run: |
+          .venv/bin/python -m ruff check .
+          .venv/bin/python -m mypy app scripts main.py
+          .venv/bin/python -m scripts.local_database test upgrade
+      - name: Run required PostgreSQL regression and coverage
+        run: .venv/bin/python -m pytest -q --require-postgres --cov=app --cov-report=term
+      - name: Audit runtime dependencies
+        run: .venv/bin/python -m pip_audit -r requirements.txt --progress-spinner off

@@ -65,4 +65,3 @@ def downgrade() -> None:
     op.drop_index("ix_service_public_keys_service_client_id", table_name="service_public_keys")
     op.drop_table("service_public_keys")
     op.drop_table("service_clients")
-

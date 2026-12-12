@@ -1,5 +1,8 @@
 """Offline tests for provider interfaces and HTTP response handling."""
 
+import smtplib
+from unittest.mock import Mock
+
 import httpx
 import pytest
 
@@ -50,9 +53,7 @@ async def test_http_providers_parse_acceptance_response(
     expected_message_id: str,
     email_content: EmailContent,
 ) -> None:
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json=response_body)
-    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response_body))
     if provider_kind == "mailjet":
         provider = MailjetProvider("test-key", "test-secret", transport=transport)
     elif provider_kind == "brevo":
@@ -132,3 +133,35 @@ def test_provider_factory_defaults_to_smtp() -> None:
     provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
 
     assert isinstance(provider, SmtpProvider)
+
+
+async def test_smtp_reuses_a_healthy_connection_without_resending_after_disconnect(
+    email_content: EmailContent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = Mock(spec=smtplib.SMTP)
+    connection.noop.return_value = (250, b"OK")
+    constructor = Mock(return_value=connection)
+    monkeypatch.setattr(smtplib, "SMTP", constructor)
+    provider = SmtpProvider(
+        host="127.0.0.1",
+        port=1025,
+        username="",
+        password="",
+        security="none",
+        timeout_seconds=1,
+        requests_per_second=1000,
+    )
+    try:
+        await provider.send_email(email_content)
+        await provider.send_email(email_content)
+        constructor.assert_called_once()
+        connection.noop.assert_called_once()
+        connection.send_message.side_effect = smtplib.SMTPServerDisconnected("after send")
+        with pytest.raises(EmailProviderError) as raised_error:
+            await provider.send_email(email_content)
+        assert raised_error.value.kind is ProviderFailureKind.AMBIGUOUS
+        constructor.assert_called_once()
+        connection.close.assert_called_once()
+    finally:
+        await provider.close()

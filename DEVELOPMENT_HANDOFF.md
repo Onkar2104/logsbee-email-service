@@ -1344,9 +1344,9 @@ Begin development now.
 
 ## Current state
 
-- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). Phase 6 provider and authentication checkpoint `5046085`. Phase 7 checkpoint `f302d63`. The current commit includes Phase 8 monitoring and performance.
+- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). Phase 6 provider and authentication checkpoint `5046085`. Phase 7 checkpoint `f302d63`. Phase 8 monitoring checkpoint `6b77fa1`. The latest checkpoint records Phase 9 local verification.
 - Existing .venv uses Python 3.12.10. Use its explicit interpreter and executable tools.
-- Phase 8 monitoring and measured concurrency are verified. Phase 9 dependency remediation, CI, documentation and remaining smoke checks are in progress.
+- The implementation and local verification for Phases 1 through 9 are recorded here. Live provider verification and the latency targets remain open.
 - The complete approved requirements above were restored from the original paste and saved as UTF-8.
 
 ## Local databases and actual verification
@@ -1357,7 +1357,7 @@ Begin development now.
 
 ## Implementation
 
-- Phases 1?5 delivered the API, authentication foundation, async SQLAlchemy and Alembic, providers, encrypted PostgreSQL queue with independent worker, and 22 versioned email templates. Queue delivery and template tests passed on the existing test database.
+- Phases 1 through 5 delivered the API, authentication foundation, async SQLAlchemy and Alembic, providers, encrypted PostgreSQL queue with independent worker, and 22 versioned email templates. Queue delivery and template tests passed on the existing test database.
 - Phase 6 has submission, bulk, status, cancellation and retry APIs, provider status and product/client scoped usage APIs, and typed error responses with Swagger examples. Provider callbacks require configured credentials. Mailjet uses Basic authentication, Brevo uses Bearer authentication, and Resend uses a timestamped signature. Replayed callbacks do not change state twice. Confirmed bounces and complaints can suppress delivery within one product. Raw callback content is discarded.
 - Separate attempt IDs and a PostgreSQL circuit breaker allow failover only after a known transient rejection. Unknown results stop automatic sending. Authenticated callbacks reconcile unknown delivery where the external provider reports a correlatable event. SMTP lacks this callback.
 - Public RSA keys are cached by PEM. The service and key status still come from PostgreSQL on each request. The local credential command adds a rotation key, revokes a key, and activates or deactivates a service. Signed request tests cover overlapping keys, revocation and deactivation.
@@ -1366,7 +1366,7 @@ Begin development now.
 
 ## Resume
 
-1. Complete Phase 9 final verification. Finish installing patched dependency versions in the existing .venv, rerun the vulnerability audit and full regression with coverage, and finish README and smoke checks.
+1. For a subsequent release verification, profile the authenticated write and read paths under contention, then retry the 10/50/100 request benchmarks. Verify live callback and suppression behavior with the selected providers.
 2. Run the complete required PostgreSQL regression suite, Ruff, and mypy after the phase. Use the existing test database only. Do not start a separate PostgreSQL instance unless specifically approved.
 3. Finish Phase 8 monitoring and measured concurrency, then Phase 9 CI and documentation; complete the report required by Section 27. Update this handoff after meaningful subtasks and use Section 28.4 when a context handoff is required.
 
@@ -1385,3 +1385,24 @@ Begin development now.
 - Required PostgreSQL regression passed **48 tests**. Ruff and mypy passed (52 source files). The performance tests used actual RSA credentials, in-process FastAPI HTTP transport, and the existing PostgreSQL server. No provider network was used.
 - Latest submission/status p95 milliseconds: 10 concurrent 1374.47/639.35; 50 concurrent 3341.56/3578.65; 100 concurrent 7147.51/4932.64. The baseline before combining insertion and notification was 779.98/365.15, 2103.85/1996.25, and 12415.38/3628.00, respectively. The local p95 target of 100 ms was not met. Both runs include the local database pool and rate-limit contention; the one-sample differences do not establish consistent improvement. The critical delivery test started the mock provider in 77.15 ms with normal work blocked.
 - The first local dependency audit found vulnerable cryptography, pip and pytest versions. Phase 9 changes to requirements, CI, async test configuration and environment examples are in the working tree, and installation of patched versions has started. Do not claim a clean security scan until the follow-up audit passes.
+
+## Phase 9 release verification
+
+- Final regression: 49 passed with PostgreSQL required and 81% application coverage. Ruff formatting/lint and mypy passed. One upstream Starlette TestClient deprecation warning remains.
+
+- Final schema head is `0005_service_request_limits` on `logsbee_email` and `logsbee_email_test`. Both guarded checks authenticated, and `alembic check` on development found no model drift. The test suite and live startup smoke used guarded, isolated schemas in the existing test database. No second PostgreSQL instance was created.
+- API and worker ran as separate processes. The API returned HTTP 200 from `/ready` and the worker wrote its heartbeat. The loopback SMTP test accepted two synthetic messages on a single reused connection. Mailjet, Brevo, Resend, and external SMTP delivery remain to be verified with live credentials. The SMTP adapter does not replay a message after an ambiguous transmission failure.
+- The local scan initially identified advisories in installed pip, cryptography, and pytest. They were upgraded to pip 26.3.1, cryptography 50.0.2, and pytest 9.2.0. The follow-up `pip-audit --local` reported no known vulnerabilities and `pip check` reported no broken requirements.
+- Added a GitHub Actions workflow for Ruff, mypy, guarded migration, required PostgreSQL regression with coverage, and dependency auditing. Workflow and Compose YAML parsed locally. Hosted execution requires a pull request or manual dispatch.
+- The README documents PowerShell and Linux setup, selected environment files, service credentials, all feature groups, local SMTP testing and provider callback setup. Checked-in environment examples contain placeholders and local defaults. Real environment files remain ignored. The full requirements and checkpoint are saved in UTF-8.
+
+### Implementation summary and operational inventory
+
+- Queue and credentials tables: `service_clients`, `service_public_keys`, `queued_emails`, `email_attempts`, `worker_heartbeats`, `provider_circuits`, `provider_events`, `suppressed_recipients`, and `service_request_limits`.
+- Routes: `/api/v1/emails/send`, `/api/v1/emails/bulk`, `/api/v1/emails`, `/api/v1/emails/{email_id}`, `/api/v1/emails/{email_id}/cancel`, `/api/v1/emails/{email_id}/retry`, `/api/v1/templates`, `/api/v1/templates/preview`, `/api/v1/providers/status`, `/api/v1/providers/usage`, `/api/v1/webhooks/{provider}`, `/health`, `/ready`, and `/metrics`.
+- Important configuration groups: database URLs, provider credentials and callback authentication, failover order and circuit tuning, worker concurrency and leases, retry and retention windows, JWT limits, encryption and index keys, sender and product branding, request limits, and performance logging. See `.env.example`, `env/` examples, and README for exact values and units.
+- Start API: `.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8090 --loop app.core.event_loop:create_event_loop`.
+- Start worker: `.\.venv\Scripts\python.exe -m app.workers.email_worker`.
+- Local SMTP setup, key registration and the test request are in the README under Local SMTP smoke test. Use the loopback sink before switching on a live provider.
+- The Phase 8 measurements did not satisfy the 100 ms API p95 targets. The successful critical-lane test measured 77.15 ms to mock-provider start with normal delivery blocked. Hosted CI and live delivery measurements remain external verification steps.
+- No deployment, merge, or change to another LogsBee database or repository occurred.

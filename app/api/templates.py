@@ -50,7 +50,7 @@ def get_template_product(identity: ServiceIdentity) -> EmailProduct:
     "",
     response_model=list[TemplateSummary],
     summary="List the authorized product templates",
-    responses=error_responses(401, 403, 503),
+    responses=error_responses(401, 403, 429, 503),
 )
 async def list_templates(identity: TemplateReader) -> list[TemplateSummary]:
     return [
@@ -68,7 +68,7 @@ async def list_templates(identity: TemplateReader) -> list[TemplateSummary]:
     "/preview",
     response_model=RenderedEmail,
     summary="Preview HTML and plain text without sending",
-    responses=error_responses(401, 403, 404, 422, 503),
+    responses=error_responses(401, 403, 404, 413, 422, 429, 503),
 )
 async def preview_template(
     request: TemplatePreviewRequest, identity: TemplateReader

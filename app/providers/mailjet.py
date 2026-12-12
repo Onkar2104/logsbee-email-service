@@ -30,30 +30,24 @@ class MailjetProvider(HttpEmailProvider):
         self._api_secret = api_secret
 
     async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
-        payload: dict[str, object] = {
-            "Messages": [
-                {
-                    "From": {
-                        "Email": email_content.sender_email,
-                        "Name": email_content.sender_name,
-                    },
-                    "To": [{"Email": recipient} for recipient in email_content.recipients],
-                    "Subject": email_content.subject,
-                    "CustomID": str(email_content.attempt_id) if email_content.attempt_id else "",
-                    "TrackOpens": "disabled",
-                    "TrackClicks": "disabled",
-                    "HTMLPart": email_content.html_body,
-                    "TextPart": email_content.text_body,
-                    "ReplyTo": (
-                        {"Email": email_content.reply_to} if email_content.reply_to else None
-                    ),
-                }
-            ]
+        message: dict[str, object] = {
+            "From": {"Email": email_content.sender_email, "Name": email_content.sender_name},
+            "To": [{"Email": recipient} for recipient in email_content.recipients],
+            "Subject": email_content.subject,
+            "TrackOpens": "disabled",
+            "TrackClicks": "disabled",
         }
+        if email_content.html_body is not None:
+            message["HTMLPart"] = email_content.html_body
+        if email_content.text_body is not None:
+            message["TextPart"] = email_content.text_body
+        if email_content.reply_to:
+            message["ReplyTo"] = {"Email": email_content.reply_to}
+        if email_content.attempt_id is not None:
+            message["CustomID"] = str(email_content.attempt_id)
         return await self.post_email(
             email_content,
             headers={},
             auth=(self._api_key, self._api_secret),
-            payload=payload,
+            payload={"Messages": [message]},
         )
-

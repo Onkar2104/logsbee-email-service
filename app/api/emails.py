@@ -36,7 +36,7 @@ EmailReader = Annotated[ServiceIdentity, Depends(require_service_permission("ema
 EmailOperator = Annotated[ServiceIdentity, Depends(require_service_permission("email:manage"))]
 EmailPriorityName = Literal["normal", "high", "critical"]
 SUBMISSION_ERRORS = error_responses(400, 401, 403, 409, 413, 422, 429, 503)
-STATUS_ERRORS = error_responses(401, 403, 404, 409, 422, 503)
+STATUS_ERRORS = error_responses(401, 403, 404, 409, 422, 429, 503)
 
 
 class EmailRequest(BaseModel):
@@ -59,6 +59,21 @@ class BulkEmailRequest(BaseModel):
 
 
 class EmailStatusData(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "email_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "status": "queued",
+                    "priority": "critical",
+                    "attempt_count": 0,
+                    "created_at": "2026-12-13T00:00:00Z",
+                    "scheduled_at": None,
+                }
+            ]
+        }
+    )
+
     email_id: UUID
     status: EmailStatus
     priority: EmailPriorityName

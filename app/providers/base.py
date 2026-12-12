@@ -63,4 +63,3 @@ class EmailProvider(ABC):
     async def close(self) -> None:
         """Release resources held by the provider adapter."""
         return None
-

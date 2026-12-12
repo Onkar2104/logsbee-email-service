@@ -44,4 +44,3 @@ class BrevoProvider(HttpEmailProvider):
             headers={"api-key": self._api_key, "accept": "application/json"},
             payload=payload,
         )
-

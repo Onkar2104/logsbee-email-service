@@ -21,4 +21,3 @@ async def get_database_session() -> AsyncIterator[AsyncSession]:
     """Yield a transaction scoped async session for a request."""
     async with session_factory() as session:
         yield session
-

@@ -4,6 +4,7 @@ import asyncio
 import smtplib
 import ssl
 from email.message import EmailMessage
+from threading import Lock
 
 from app.providers.base import (
     EmailContent,
@@ -40,6 +41,9 @@ class SmtpProvider(EmailProvider):
         self.security = security
         self.timeout_seconds = timeout_seconds
         self._rate_limiter = ProviderRateLimiter(requests_per_second)
+        self._idle_connections: list[smtplib.SMTP] = []
+        self._pool_lock = Lock()
+        self._closed = False
 
     async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
         message = EmailMessage()
@@ -81,6 +85,37 @@ class SmtpProvider(EmailProvider):
 
     def _send_blocking(self, message: EmailMessage, email_content: EmailContent) -> None:
         """Perform synchronous SMTP operations in a worker thread."""
+        connection = self._checkout_connection()
+        try:
+            email_content.ensure_delivery_window()
+            connection.send_message(message, from_addr=email_content.sender_email)
+        except BaseException:
+            connection.close()
+            raise
+        with self._pool_lock:
+            if not self._closed and len(self._idle_connections) < 5:
+                self._idle_connections.append(connection)
+                return
+        connection.close()
+
+    def _checkout_connection(self) -> smtplib.SMTP:
+        with self._pool_lock:
+            idle = self._idle_connections.pop() if self._idle_connections else None
+        if idle is not None:
+            try:
+                if idle.noop()[0] == 250:
+                    return idle
+            except (smtplib.SMTPException, OSError):
+                pass
+            idle.close()
+        try:
+            return self._connect()
+        except (ConnectionError, TimeoutError, smtplib.SMTPServerDisconnected) as error:
+            raise EmailProviderError(
+                "SMTP server could not be reached", ProviderFailureKind.RETRYABLE
+            ) from error
+
+    def _connect(self) -> smtplib.SMTP:
         connection: smtplib.SMTP
         if self.security == "ssl":
             connection = smtplib.SMTP_SSL(
@@ -96,7 +131,14 @@ class SmtpProvider(EmailProvider):
                 connection.starttls(context=ssl.create_default_context())
             if self.username:
                 connection.login(self.username, self.password)
-            email_content.ensure_delivery_window()
-            connection.send_message(message, from_addr=email_content.sender_email)
-        finally:
+        except BaseException:
             connection.close()
+            raise
+        return connection
+
+    async def close(self) -> None:
+        with self._pool_lock:
+            self._closed = True
+            idle, self._idle_connections = self._idle_connections, []
+        for connection in idle:
+            await asyncio.to_thread(connection.close)

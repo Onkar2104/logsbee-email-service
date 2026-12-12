@@ -107,4 +107,3 @@ class HttpEmailProvider(EmailProvider):
                 if message_id is not None:
                     return message_id
         return None
-

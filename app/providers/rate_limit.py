@@ -21,4 +21,3 @@ class ProviderRateLimiter:
             if delay_seconds > 0:
                 await asyncio.sleep(delay_seconds)
             self._next_request_time = loop.time() + self._minimum_interval_seconds
-

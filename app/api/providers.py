@@ -40,7 +40,7 @@ class ProviderUsage(BaseModel):
     attempts: int
 
 
-@router.get("/status", responses=error_responses(401, 403, 503))
+@router.get("/status", responses=error_responses(401, 403, 429, 503))
 async def get_provider_status(
     identity: ProviderReader,
     database: DatabaseSession,
@@ -85,7 +85,7 @@ async def get_provider_status(
     )
 
 
-@router.get("/usage", responses=error_responses(401, 403, 422, 503))
+@router.get("/usage", responses=error_responses(401, 403, 422, 429, 503))
 async def get_provider_usage(
     identity: ProviderReader,
     database: DatabaseSession,

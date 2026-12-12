@@ -57,4 +57,3 @@ elif (connection := config.attributes.get("connection")) is not None:
     run_sync_migrations(connection)
 else:
     asyncio.run(run_async_migrations(), loop_factory=create_event_loop)
-

@@ -4,14 +4,18 @@ from functools import lru_cache
 from os import environ
 from typing import Annotated
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 class Settings(BaseSettings):
     """Runtime configuration for the API and worker processes."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8-sig", extra="ignore", hide_input_in_errors=True
+    )
 
     app_name: str = "LogsBee Email Service"
     app_environment: str = "development"
@@ -87,6 +91,37 @@ class Settings(BaseSettings):
             raise ValueError(f"EMAIL_PROVIDER must be one of {sorted(supported_providers)}")
         return normalized_value
 
+    @model_validator(mode="after")
+    def validate_production(self) -> "Settings":
+        if self.app_environment != "production":
+            return self
+        try:
+            url = make_url(self.database_url)
+        except (ArgumentError, ValueError):
+            raise ValueError("Production requires a valid PostgreSQL URL") from None
+        if (
+            url.drivername != "postgresql+psycopg"
+            or url.database != "logsbee_email"
+            or not url.host
+            or url.query.get("sslmode") != "verify-full"
+        ):
+            raise ValueError("Production requires the logsbee_email database with verified TLS")
+        providers = {self.email_provider}
+        if self.email_failover_enabled:
+            providers.update(self.email_failover_providers)
+        if not providers.issubset({"smtp", "mailjet", "brevo", "resend"}):
+            raise ValueError("Production requires configured real email providers")
+        if "smtp" in providers and (
+            self.smtp_security not in {"starttls", "ssl"}
+            or not self.smtp_host
+            or not self.smtp_from_email
+        ):
+            raise ValueError("Production SMTP requires an SMTP host, sender and verified TLS")
+        from app.core.payload_encryption import PayloadEncryption
+
+        PayloadEncryption.from_settings(self)
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -101,7 +136,8 @@ def get_settings() -> Settings:
             app_environment="test",
             database_url=(
                 url.render_as_string(hide_password=False)
-                if url else "postgresql+psycopg://127.0.0.1:5432/logsbee_email_test"
+                if url
+                else "postgresql+psycopg://127.0.0.1:5432/logsbee_email_test"
             ),
             email_provider="mock",
             email_failover_enabled=False,
@@ -109,4 +145,3 @@ def get_settings() -> Settings:
     if environment not in {"development", "production"}:
         raise ValueError("APP_ENVIRONMENT must be development, test, or production")
     return Settings(_env_file=(".env", f"env/.env.{environment}"))
-
