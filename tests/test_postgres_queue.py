@@ -171,6 +171,43 @@ async def test_idempotency_and_skip_locked(queue: EmailQueue, submission: EmailS
     assert claimed is not None and claimed.email_id == critical_email
 
 
+async def test_batch_submission_preserves_order_replay_and_conflicts(
+    queue: EmailQueue, submission: EmailSubmission
+) -> None:
+    second = replace(submission, idempotency_key="batch-second")
+    async with queue.sessions.begin() as session:
+        emails = await queue.submit_many(session, [submission, second, submission])
+        assert emails[0].id == emails[2].id
+        assert emails[0].id != emails[1].id
+    async with queue.sessions.begin() as session:
+        replay = await queue.submit_many(session, [second, submission])
+        assert [email.id for email in replay] == [emails[1].id, emails[0].id]
+    async with queue.sessions.begin() as session:
+        with pytest.raises(IdempotencyConflict):
+            await queue.submit_many(
+                session,
+                [second, replace(submission, priority=EmailPriority.HIGH)],
+            )
+
+
+async def test_batch_submission_rolls_back_when_delivery_window_is_invalid(
+    queue: EmailQueue, submission: EmailSubmission
+) -> None:
+    invalid = replace(
+        submission,
+        idempotency_key="invalid-batch-window",
+        scheduled_at=datetime.now(UTC) + timedelta(minutes=1),
+        expires_at=datetime.now(UTC),
+    )
+    async with queue.sessions.begin() as session:
+        with pytest.raises(ValueError):
+            await queue.submit_many(session, [submission, invalid])
+    async with queue.sessions() as session:
+        assert await session.scalar(
+            select(QueuedEmail).where(QueuedEmail.idempotency_key == submission.idempotency_key)
+        ) is None
+
+
 async def test_abandoned_attempt_is_not_resent(
     queue: EmailQueue, submission: EmailSubmission
 ) -> None:

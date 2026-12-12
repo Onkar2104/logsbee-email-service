@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from math import ceil
 from pathlib import Path
@@ -196,7 +196,7 @@ async def request_batch(
     client: AsyncClient,
     *,
     method: str,
-    requests: Sequence[tuple[str, dict[str, str] | None]],
+    requests: Sequence[tuple[str, Mapping[str, object] | None]],
 ) -> tuple[list[float], list[str], list[str], float]:
     statuses: list[str] = []
     latencies: list[float] = []
@@ -204,7 +204,7 @@ async def request_batch(
     batch_started = perf_counter()
 
     async def send_one(
-        path: str, body: dict[str, str] | None
+        path: str, body: Mapping[str, object] | None
     ) -> tuple[float, str, str | None]:
         started = perf_counter()
         if method == "POST":
@@ -241,6 +241,7 @@ async def run_case(
     token_data: str,
     schema: str,
     wait_sampler: PostgreSQLWaitSampler,
+    bulk_size: int,
 ) -> dict[str, object]:
     token = create_token(token_data)
     base_url = f"http://{API_HOST}:{port}"
@@ -306,6 +307,24 @@ async def run_case(
             status_latencies, status_codes, _, status_seconds = await request_batch(
                 client, method="GET", requests=status_requests
             )
+            bulk_requests = [
+                (
+                    "/api/v1/emails/bulk",
+                    {
+                        "emails": [
+                            {
+                                **SAMPLE_BODY,
+                                "idempotency_key": f"bulk-{uuid4().hex}",
+                            }
+                            for _ in range(bulk_size)
+                        ]
+                    },
+                )
+                for _ in range(concurrency)
+            ]
+            bulk_latencies, bulk_statuses, _, bulk_seconds = await request_batch(
+                client, method="POST", requests=bulk_requests
+            )
             wait_sampler.stop()
 
             metrics_response = await client.get("/metrics")
@@ -354,6 +373,12 @@ async def run_case(
                     concurrency / status_seconds if status_seconds else None
                 ),
                 "status_codes": dict(Counter(status_codes)),
+                "bulk_size": bulk_size,
+                "bulk_p50_ms": median(bulk_latencies),
+                "bulk_p95_ms": percentile(bulk_latencies, 0.95),
+                "bulk_requests_per_second": concurrency / bulk_seconds,
+                "bulk_email_count": concurrency * bulk_size,
+                "bulk_statuses": dict(Counter(bulk_statuses)),
                 "pool_metrics": pool_metrics,
                 "stage_metrics": stage_metrics,
                 "statement_metrics": statement_metrics,
@@ -381,6 +406,7 @@ async def run_benchmarks(
     port: int,
     repeats: int,
     concurrency_values: list[int],
+    bulk_size: int,
 ) -> None:
     client_id, token_data = create_test_identity(engine, schema)
     for concurrency in concurrency_values:
@@ -400,6 +426,7 @@ async def run_benchmarks(
                 token_data=token_data,
                 schema=schema,
                 wait_sampler=PostgreSQLWaitSampler(url),
+                bulk_size=bulk_size,
             )
             result["repeat"] = repeat
             print(f"RESULT {result}", flush=True)
@@ -412,9 +439,12 @@ def run() -> None:
     parser.add_argument("--port", type=int, default=18090)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--concurrency", default="10,50,100")
+    parser.add_argument("--bulk-size", type=int, default=10)
     arguments = parser.parse_args()
     if arguments.repeat < 1:
         parser.error("--repeat must be at least one")
+    if arguments.bulk_size < 1 or arguments.bulk_size > 100:
+        parser.error("--bulk-size must be between 1 and 100")
     try:
         concurrency_values = [int(value) for value in arguments.concurrency.split(",")]
     except ValueError:
@@ -445,6 +475,7 @@ def run() -> None:
                 port=arguments.port,
                 repeats=arguments.repeat,
                 concurrency_values=concurrency_values,
+                bulk_size=arguments.bulk_size,
             ),
             loop_factory=create_event_loop,
         )

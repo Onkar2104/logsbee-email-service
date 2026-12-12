@@ -242,6 +242,12 @@ run ends. It reports per-request p50/p95/p99, throughput, response codes, pool p
 metrics, and bounded operation timings. The default repeats three times at 10, 50 and 100
 concurrent requests. It does not contact an email provider. Do not run this command against a
 development or production database; it refuses any target other than local `logsbee_email_test`.
+The benchmark also submits concurrent `/bulk` requests (10 emails per request by default) and
+reports their response p95 and response codes. Set `--bulk-size` to compare another batch size.
+Bulk persistence prepares and encrypts each item independently, inserts new items in one
+multi-row PostgreSQL statement, resolves idempotent replays in a batch lookup, and commits the
+request once. A 10-item batch still returns 202 only after the transaction commits; provider
+delivery remains outside the request transaction.
 
 For database failures, run the guarded `development check` or `test check` command and
 check role grants and URL encoding. If the worker cannot decrypt a payload, check that its

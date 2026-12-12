@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
 from pydantic import TypeAdapter
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -43,6 +43,18 @@ class EmailSubmission:
     priority: EmailPriority = EmailPriority.NORMAL
     scheduled_at: datetime | None = None
     expires_at: datetime | None = None
+
+
+SubmissionKey = tuple[UUID, str, str]
+PreparedSubmission = tuple[
+    EmailSubmission,
+    bytes,
+    bytes,
+    datetime | None,
+    datetime | None,
+    datetime,
+    bool,
+]
 
 
 @dataclass(frozen=True)
@@ -86,56 +98,125 @@ class EmailQueue:
 
     async def submit(self, session: AsyncSession, request: EmailSubmission) -> QueuedEmail:
         """Insert into the caller's transaction. Notify listeners only after it commits."""
+        return (await self.submit_many(session, [request]))[0]
+
+    async def submit_many(
+        self, session: AsyncSession, requests: list[EmailSubmission]
+    ) -> list[QueuedEmail]:
+        """Persist a request batch with one insert and at most one replay lookup."""
+        if not requests:
+            return []
         now = datetime.now(UTC)
-        scheduled_at = normalize_timestamp(request.scheduled_at)
-        expires_at = normalize_timestamp(request.expires_at)
-        available_at = max(now, scheduled_at) if scheduled_at else now
-        content = EMAIL_CONTENT.dump_json(request.content, exclude={"attempt_id"})
-        request_metadata = json.dumps(
-            [request.priority, str(scheduled_at), str(expires_at)], separators=(",", ":")
-        ).encode()
-        digest = self.encryption.digest(request_metadata + content)
-        identity = (
-            QueuedEmail.service_client_id == request.service_client_id,
-            QueuedEmail.product == request.product,
-            QueuedEmail.idempotency_key == request.idempotency_key,
-        )
-        has_delivery_window = expires_at is None or expires_at > available_at
-        if has_delivery_window:
+        prepared: dict[SubmissionKey, PreparedSubmission] = {}
+        for request in requests:
+            scheduled_at = normalize_timestamp(request.scheduled_at)
+            expires_at = normalize_timestamp(request.expires_at)
+            available_at = max(now, scheduled_at) if scheduled_at else now
+            content = EMAIL_CONTENT.dump_json(request.content, exclude={"attempt_id"})
+            request_metadata = json.dumps(
+                [request.priority, str(scheduled_at), str(expires_at)], separators=(",", ":")
+            ).encode()
+            digest = self.encryption.digest(request_metadata + content)
+            key = (request.service_client_id, request.product, request.idempotency_key)
+            previous = prepared.get(key)
+            if previous is not None and not hmac.compare_digest(previous[1], digest):
+                raise IdempotencyConflict(
+                    "Idempotency key has already been used for another request"
+                )
+            prepared.setdefault(
+                key,
+                (request, digest, content, scheduled_at, expires_at, available_at,
+                 expires_at is None or expires_at > available_at),
+            )
+
+        keys = list(prepared)
+        insert_values: list[dict[str, object]] = []
+        email_ids: dict[SubmissionKey, QueuedEmail] = {}
+        invalid_keys: set[SubmissionKey] = set()
+        for key, values in prepared.items():
+            request, digest, content, scheduled_at, expires_at, available_at, valid_window = values
+            if not valid_window:
+                invalid_keys.add(key)
+                continue
             email_id = uuid4()
+            insert_values.append(
+                {
+                    "id": email_id,
+                    "service_client_id": request.service_client_id,
+                    "product": request.product,
+                    "idempotency_key": request.idempotency_key,
+                    "request_digest": digest,
+                    "status": EmailStatus.SCHEDULED if available_at > now else EmailStatus.QUEUED,
+                    "priority": request.priority,
+                    "payload": self.encryption.encrypt(email_id, content),
+                    "available_at": available_at,
+                    "scheduled_at": scheduled_at,
+                    "expires_at": expires_at,
+                }
+            )
+        if invalid_keys:
+            existing_invalid = await session.scalars(
+                select(QueuedEmail).where(
+                    tuple_(
+                        QueuedEmail.service_client_id,
+                        QueuedEmail.product,
+                        QueuedEmail.idempotency_key,
+                    ).in_(list(invalid_keys))
+                )
+            )
+            for email in existing_invalid:
+                key = (email.service_client_id, email.product, email.idempotency_key)
+                if not hmac.compare_digest(email.request_digest, prepared[key][1]):
+                    raise IdempotencyConflict(
+                        "Idempotency key has already been used for another request"
+                    )
+                email_ids[key] = email
+            if any(key not in email_ids for key in invalid_keys):
+                raise ValueError("Expiration must be later than the first eligible delivery time")
+        if insert_values:
             inserted = (
                 insert(QueuedEmail)
-                .values(
-                    id=email_id,
-                    service_client_id=request.service_client_id,
-                    product=request.product,
-                    idempotency_key=request.idempotency_key,
-                    request_digest=digest,
-                    status=EmailStatus.SCHEDULED if available_at > now else EmailStatus.QUEUED,
-                    priority=request.priority,
-                    payload=self.encryption.encrypt(email_id, content),
-                    available_at=available_at,
-                    scheduled_at=scheduled_at,
-                    expires_at=expires_at,
-                )
+                .values(insert_values)
                 .on_conflict_do_nothing(constraint="uq_queued_emails_idempotency")
                 .returning(QueuedEmail)
-                .cte("inserted_email")
+                .cte("inserted_emails")
             )
             with STAGE_DURATION.labels("queue_insert_statement").time():
-                created: QueuedEmail | None = await session.scalar(
+                created_emails = await session.scalars(
                     select(QueuedEmail).from_statement(
                         select(inserted, func.pg_notify(QUEUE_CHANNEL, ""))
                     )
                 )
-            if created is not None:
-                return created
-        existing = await session.scalar(select(QueuedEmail).where(*identity))
-        if existing is None and not has_delivery_window:
-            raise ValueError("Expiration must be later than the first eligible delivery time")
-        if existing is None or not hmac.compare_digest(existing.request_digest, digest):
-            raise IdempotencyConflict("Idempotency key has already been used for another request")
-        return existing
+            for email in created_emails:
+                email_ids[(email.service_client_id, email.product, email.idempotency_key)] = email
+
+        unresolved = [key for key in keys if key not in email_ids]
+        if unresolved:
+            existing_emails = await session.scalars(
+                select(QueuedEmail).where(
+                    tuple_(
+                        QueuedEmail.service_client_id,
+                        QueuedEmail.product,
+                        QueuedEmail.idempotency_key,
+                    ).in_(unresolved)
+                )
+            )
+            for email in existing_emails:
+                key = (email.service_client_id, email.product, email.idempotency_key)
+                expected_digest = prepared[key][1]
+                if not hmac.compare_digest(email.request_digest, expected_digest):
+                    raise IdempotencyConflict(
+                        "Idempotency key has already been used for another request"
+                    )
+                email_ids[key] = email
+        if any(key not in email_ids for key in keys):
+            raise IdempotencyConflict(
+                "Idempotency key has already been used for another request"
+            )
+        return [
+            email_ids[(item.service_client_id, item.product, item.idempotency_key)]
+            for item in requests
+        ]
 
     async def claim(self, *, critical_only: bool = False) -> EmailClaim | None:
         now = datetime.now(UTC)

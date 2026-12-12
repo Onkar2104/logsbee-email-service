@@ -1476,3 +1476,31 @@ Command: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performan
 - Current exact next task: inspect transaction boundaries and queue statement timings to determine which additional database round trips can be removed safely. The queue already inserts and notifies in one CTE; preserve durable HTTP 202, idempotency conflict handling, transaction rollback, post-commit notification behavior, and never hold transactions across provider I/O. Make one measured change at a time and rerun the same runtime benchmark.
 - Verification command for existing baseline: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s`. This command was run three times for this audit; every run passed all 4 selected performance tests.
 - The complete Sections 1–28 requirements above remain unchanged. Preserve every listed security, privacy, reliability, architecture, branch, deployment, and repository restriction during optimization.
+
+## Performance Optimization V1 - implementation progress (2026-12-13)
+
+### P2 queue persistence batch
+
+- Implemented `EmailQueue.submit_many` in `app/services/email_queue.py` and routed both `/send` and `/bulk` through it. Valid new messages are inserted in one PostgreSQL multi-row `INSERT ... ON CONFLICT DO NOTHING ... RETURNING` statement with `pg_notify` in the same statement. Conflicting idempotency keys are resolved with one batched identity lookup. Invalid delivery windows are checked before insertion. Exact duplicate keys in one request return the same queued row in original response order; changed request content still returns 409.
+- The API still commits once before returning HTTP 202. PostgreSQL notifications remain transaction-bound and visible only after commit. Payload encryption, digest comparison, service/product/idempotency uniqueness, rollback behavior, and separation from provider requests are preserved. No schema, environment variable, pool size, or infrastructure changed.
+- Added PostgreSQL tests for order-preserving duplicates, idempotent replay, conflicting payloads, invalid-window behavior, rollback safety, and post-commit notification behavior.
+
+### Repeatable bulk benchmark and measurements
+
+- Extended `scripts/performance_benchmark.py` with an authenticated real-Uvicorn `/bulk` workload (`--bulk-size 10`). It uses the same isolated generated schema and runtime pool as the single request workload. The before and after commands were identical: `\.venv\Scripts\python.exe -m scripts.performance_benchmark --repeat 3 --concurrency 10,50,100 --bulk-size 10`.
+- Bulk request p95 latency in milliseconds, repeats 1 / 2 / 3:
+
+  | Concurrency | Before batching | After batching | Response outcomes |
+  | ---: | --- | --- | --- |
+  | 10 | 519.12 / 436.39 / 531.89 | 400.57 / 689.05 / 497.15 | 202 for all before and after |
+  | 50 | 2,850.47 / 2,379.26 / 2,524.59 | 2,188.03 / 2,025.60 / 4,133.21 | Before all 202; after repeats 1-2 all 202, repeat 3 had one client `ReadError` |
+  | 100 | 4,511.25 / 4,271.92 / 7,280.89 | 5,206.17 / 4,952.99 / 4,251.43 | The configured per-service request cap returned 429 in some repeats; one before run also had a client `ReadError` |
+
+- Latency remains variable and exceeds the 100 ms p95 target. At concurrency 50 the first two after runs improved p95, but the third regressed alongside a client read error; this is not a consistent end-to-end latency win. The optimization is supported by SQL round-trip counts: at concurrency 50, queue-insert statement events fell from **551 to 101** in repeat 1, while all classified `email_queue` statements fell from **604 to 154**. At concurrency 10, these counts fell from **111 to 21** and **124 to 34**, respectively. At concurrency 100, the corresponding repeat-1 counts fell from **1,101 to 201** and **1,204 to 304**. This is an approximately 82% reduction in queue insert statements and a 73-75% reduction in all queue category statements for this new-message workload. Each result still requires a durable commit.
+- At concurrency 100, total calls in a case can exceed the configured per-minute service limit, and `ReadError`/429 repeats are not valid latency samples. Do not use those cases to claim target compliance. The harness reports these outcomes explicitly. The runtime pool still reaches 30/30 at concurrency 50 and 100, and the pool size remains unchanged.
+
+### Verification and next tasks
+
+- Verification complete: `.venv` `pytest -q --require-postgres` passed **56 tests**; `pytest -q --require-postgres -m performance -s` passed **4 tests** (52 deselected). OpenAPI assertions are part of the full suite. Ruff passed for the repository and mypy passed for all **55 source files**. The only test warning is the existing Starlette/httpx TestClient deprecation.
+- The latest dedicated performance run recorded submission/status p95 **319.73/189.03 ms** at concurrency 10, **1,051.37/589.50 ms** at 50, and **1,900.19/1,554.59 ms** at 100; all miss the 100 ms API targets. Critical mock-provider start measured **111.94 ms**, also missing the 100 ms target in this run. This reflects local run variability and supersedes no earlier passing observation; the targets remain unachieved consistently.
+- Remaining work: record this state in the incremental commit and continue measured optimization toward the existing targets. In particular, investigate runtime pool/connection checkout pressure and other API database round trips under a per-service request rate that stays below the configured cap. Do not raise pool sizes or change shared rate-limit caps absent additional measured justification.

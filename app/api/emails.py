@@ -178,7 +178,8 @@ async def enqueue_emails(
     started = perf_counter()
     try:
         emails = [
-            EmailStatusData.from_email(await queue.submit(database, item)) for item in submissions
+            EmailStatusData.from_email(email)
+            for email in await queue.submit_many(database, submissions)
         ]
     except IdempotencyConflict:
         raise HTTPException(
