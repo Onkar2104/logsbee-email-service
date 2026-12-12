@@ -1347,9 +1347,9 @@ Begin development now.
 
 ## Current state — 13 December 2026
 
-- Branch: `feature/email-service`. Previously clean at `3facb1b`. The verified Phase 4 checkpoint commit contains this update.
+- Branch: `feature/email-service`. Phase 4 checkpoint `b769d2b`, following `3facb1b`. The verified Phase 5 checkpoint commit contains this update.
 - Python: 3.12.10 in the existing `.venv`. Use `.\.venv\Scripts\python.exe` and the matching tool executables.
-- The next implementation phase is Phase 5, repository templates and branding. Existing-server migration and test commands still need valid local URLs.
+- Phase 5 templates and branding are verified. Phase 6 email APIs and delivery management are next. Existing-server migration and test commands still need valid local URLs.
 - Phase 1 delivered FastAPI startup, `/health`, `/ready`, async SQLAlchemy, and Alembic. Phase 2 delivered the credential models, RS256 verification and local scripts. Key cache, activation/revocation workflow, token limits, and typed errors still need refinement. Phase 3 delivered Mailjet, Brevo, Resend, SMTP, and mock adapters with pacing and HTTP client reuse. Live provider delivery remains unverified.
 
 ## Local PostgreSQL and Phase 4
@@ -1372,8 +1372,14 @@ Begin development now.
 
 ## Next task and remaining acceptance work
 
-1. Implement Phase 5 Jinja templates with strict variable validation, versioning, shared branding, HTML and plain text output, and previews. Verify rendering and escaping.
+1. Start from Phase 6 email submission, retrieval, cancellation and manual retry APIs with typed response contracts; preserve product and client isolation.
 2. Finish Phase 6 APIs, product isolation, typed Swagger responses, provider circuit breaker, failover, authenticated webhooks, suppression, and usage.
 3. Finish Phase 7 encryption rotation, protection and retention maintenance, Phase 8 monitoring and performance tests, and Phase 9 CI, documentation and final verification.
 4. When corrected URLs are saved, run the four guarded check/upgrade commands in README and `python -m pytest -m postgres --require-postgres -q` against the user's separate test database. Do not enter credentials into tool arguments or handoff notes.
 5. Continue using this file and the exact continuation prompt in Section 28.4. No merge or deployment has occurred.
+
+## Phase 5 templates and branding
+
+- `app/services/email_templates.py` implements 11 templates each for LogsBee and DocsBee. English version 1 is available through the shared Jinja layouts in `app/templates/shared/`. Both HTML and plain text are supported. Untrusted HTML is escaped, links require HTTPS, and OTP variables and expiry durations are validated. Product branding names, hex colors and optional HTTPS logo URLs are configurable.
+- `GET /api/v1/templates` and `POST /api/v1/templates/preview` use the caller's signed product and `template:read` permission. Preview responses prohibit caching and do not enqueue an email. Unified API response contracts and error examples are pending in Phase 6.
+- Pytest passed **34 tests** against the disposable `logsbee_email_test` with both migrations applied, including all existing PostgreSQL tests. Without a test URL, 28 passed and six skipped. Ruff and mypy passed (40 source files).

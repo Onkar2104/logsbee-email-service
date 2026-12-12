@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     mailjet_api_secret: str = ""
     brevo_api_key: str = ""
     resend_api_key: str = ""
+    logsbee_brand_name: str = "LogsBee"
+    logsbee_brand_color: str = "#26428F"
+    logsbee_brand_logo_url: str = ""
+    docsbee_brand_name: str = "DocsBee"
+    docsbee_brand_color: str = "#146451"
+    docsbee_brand_logo_url: str = ""
 
     @field_validator("email_failover_providers", "email_allowed_recipient_domains", mode="before")
     @classmethod

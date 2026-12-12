@@ -3,6 +3,7 @@
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
+from app.api.templates import router as template_router
 from app.core.settings import get_settings
 
 
@@ -15,6 +16,7 @@ def create_app() -> FastAPI:
         description="Durable, authenticated email delivery API for LogsBee products.",
     )
     application.include_router(health_router)
+    application.include_router(template_router)
     return application
 
 

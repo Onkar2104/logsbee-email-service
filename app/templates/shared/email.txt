@@ -1,0 +1,19 @@
+{{ template.subject }}
+
+{{ template.introduction }}
+{% if variables.details %}
+
+{{ variables.details }}
+{% endif %}
+{% if template.is_otp %}
+
+{{ variables.code }}
+This code expires in {{ variables.expires_in_minutes }} minute(s).
+If you did not request this code, you can ignore this email.
+{% endif %}
+{% if variables.action_url %}
+
+{{ template.action_label }}: {{ variables.action_url }}
+{% endif %}
+
+{{ branding.name }} · Automated notification
