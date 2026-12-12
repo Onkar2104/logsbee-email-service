@@ -60,6 +60,26 @@ DATABASE_POOL_OVERFLOW_PEAK = Gauge(
     "Highest local database pool overflow since API process start",
     registry=REGISTRY,
 )
+SERVICE_RATE_LIMIT_LEASES = Counter(
+    "logsbee_email_service_rate_limit_leases",
+    "PostgreSQL-backed request allowance leases acquired by this process",
+    registry=REGISTRY,
+)
+SERVICE_RATE_LIMIT_LOCAL_PERMITS = Counter(
+    "logsbee_email_service_rate_limit_local_permits",
+    "Authenticated requests admitted using locally held allowance permits",
+    registry=REGISTRY,
+)
+SERVICE_RATE_LIMIT_REJECTIONS = Counter(
+    "logsbee_email_service_rate_limit_rejections",
+    "Authenticated requests rejected by the shared per-service limit",
+    registry=REGISTRY,
+)
+SERVICE_RATE_LIMIT_LEASE_SIZE = Histogram(
+    "logsbee_email_service_rate_limit_lease_size",
+    "Number of shared request allowances reserved at a time",
+    registry=REGISTRY,
+)
 logger = logging.getLogger("logsbee_email")
 logger.setLevel(logging.INFO)
 

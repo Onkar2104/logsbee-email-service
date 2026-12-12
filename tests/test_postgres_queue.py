@@ -37,7 +37,14 @@ from app.database.local_database import load_local_database_url
 from app.database.session import get_database_session
 from app.jobs.email_maintenance import MAINTENANCE_LOCK, EmailMaintenance
 from app.main import create_app
-from app.models import EmailAttempt, QueuedEmail, ServiceClient, ServicePublicKey, WorkerHeartbeat
+from app.models import (
+    EmailAttempt,
+    QueuedEmail,
+    ServiceClient,
+    ServicePublicKey,
+    ServiceRequestLimit,
+    WorkerHeartbeat,
+)
 from app.models.email_queue import EmailPriority, EmailStatus
 from app.providers.base import (
     EmailContent,
@@ -55,6 +62,7 @@ from app.services.email_queue import (
 )
 from app.services.provider_health import ProviderHealth
 from app.services.service_authentication import ServiceIdentity
+from app.services.service_rate_limiter import ServiceRateLimiter
 from app.workers.email_worker import EmailWorker
 
 pytestmark = pytest.mark.postgres
@@ -603,6 +611,79 @@ async def test_service_rate_limit_is_shared_across_database_sessions(
 
     outcomes = await asyncio.gather(*(consume_allowance() for _ in range(4)))
     assert sorted(outcomes) == [200, 200, 429, 429]
+
+
+@pytest.mark.parametrize("process_count", [2, 4])
+async def test_service_rate_limit_leases_never_exceed_shared_cap_across_processes(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    process_count: int,
+) -> None:
+    maximum = 19
+    limiters = [ServiceRateLimiter() for _ in range(process_count)]
+
+    async def consume(limiter: ServiceRateLimiter) -> int:
+        async with queue.sessions() as session:
+            try:
+                await limiter.consume(
+                    session,
+                    submission.service_client_id,
+                    maximum_requests=maximum,
+                )
+            except HTTPException as error:
+                assert error.status_code == 429
+                assert error.headers is not None and "Retry-After" in error.headers
+                return error.status_code
+            return 200
+
+    outcomes = await asyncio.gather(
+        *(
+            consume(limiter)
+            for limiter in limiters
+            for _ in range(12)
+        )
+    )
+    minute = datetime.now(UTC).replace(second=0, microsecond=0)
+    async with queue.sessions() as session:
+        reserved = await session.scalar(
+            select(ServiceRequestLimit.request_count).where(
+                ServiceRequestLimit.service_client_id == submission.service_client_id,
+                ServiceRequestLimit.minute == minute,
+            )
+        )
+
+    assert outcomes.count(200) == maximum
+    assert outcomes.count(429) == process_count * 12 - maximum
+    assert reserved == maximum
+
+
+async def test_local_rate_limit_leases_amortize_hot_row_updates(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+) -> None:
+    limiter = ServiceRateLimiter()
+    maximum = 40
+
+    async def consume() -> None:
+        async with queue.sessions() as session:
+            await limiter.consume(
+                session,
+                submission.service_client_id,
+                maximum_requests=maximum,
+            )
+
+    await asyncio.gather(*(consume() for _ in range(maximum)))
+
+    assert limiter.lease_acquisitions <= 10
+    minute = datetime.now(UTC).replace(second=0, microsecond=0)
+    async with queue.sessions() as session:
+        reserved = await session.scalar(
+            select(ServiceRequestLimit.request_count).where(
+                ServiceRequestLimit.service_client_id == submission.service_client_id,
+                ServiceRequestLimit.minute == minute,
+            )
+        )
+    assert reserved == maximum
 
 
 @pytest.mark.performance
