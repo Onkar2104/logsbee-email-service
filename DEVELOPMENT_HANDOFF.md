@@ -1366,9 +1366,9 @@ Begin development now.
 
 ## Resume
 
-1. For a subsequent release verification, profile the authenticated write and read paths under contention, then retry the 10/50/100 request benchmarks. Verify live callback and suppression behavior with the selected providers.
-2. Run the complete required PostgreSQL regression suite, Ruff, and mypy after the phase. Use the existing test database only. Do not start a separate PostgreSQL instance unless specifically approved.
-3. Finish Phase 8 monitoring and measured concurrency, then Phase 9 CI and documentation; complete the report required by Section 27. Update this handoff after meaningful subtasks and use Section 28.4 when a context handoff is required.
+1. Performance Optimization V1 audit is recorded below. The exact next implementation tasks are: measure runtime API pool checkout under a real Uvicorn process; isolate and redesign the per-service rate-limit counter without weakening its distributed limit; then remeasure narrow authentication queries and queue persistence separately. Do not start implementation until this audit checkpoint is reviewed as the source of truth for the performance work.
+2. Verify live callback and suppression behavior with selected providers when credentials are available. Use the existing databases and established safety guards; do not start a separate PostgreSQL instance unless specifically approved.
+3. After optimization implementation, run the complete required PostgreSQL regression suite, Ruff, and mypy. Update this handoff at each performance checkpoint and use Section 28.4 when a context handoff is required.
 
 ## Phase 7 security and retention checkpoint
 
@@ -1406,3 +1406,56 @@ Begin development now.
 - Local SMTP setup, key registration and the test request are in the README under Local SMTP smoke test. Use the loopback sink before switching on a live provider.
 - The Phase 8 measurements did not satisfy the 100 ms API p95 targets. The successful critical-lane test measured 77.15 ms to mock-provider start with normal delivery blocked. Hosted CI and live delivery measurements remain external verification steps.
 - No deployment, merge, or change to another LogsBee database or repository occurred.
+
+## Performance Optimization V1 — audit checkpoint (2026-12-13)
+
+### Scope and safety
+
+- Completed the requested audit only. No application code, schema, dependency, environment file, or other repository was changed. Temporary measurement plugins were written under the system temp directory and removed after each run. The database inspection was read-only; PostgreSQL load tests used the existing `logsbee_email_test` database, generated isolated schemas, and dropped those schemas through the existing fixture.
+- Branch `feature/email-service`, HEAD `63bd0c0` (`Verify release locally and add PostgreSQL continuous integration`). The worktree was clean before the handoff update. No merge or deployment occurred.
+- Used the existing Python 3.12 virtual environment. No live provider or SMTP network calls were made.
+
+### Baseline measurements
+
+Command: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s`. Three independent runs of the existing authenticated in-process ASGI benchmark produced these p95 response times (milliseconds):
+
+| Concurrent requests | Submission p95, runs 1 / 2 / 3 | Status p95, runs 1 / 2 / 3 | 100 ms target |
+| ---: | ---: | ---: | --- |
+| 10 | 558.92 / 308.13 / 653.61 | 520.23 / 185.03 / 413.69 | Missed in all runs |
+| 50 | 1,638.94 / 947.24 / 1,582.43 | 1,193.07 / 1,005.66 / 1,198.48 | Missed in all runs |
+| 100 | 2,487.20 / 2,642.28 / 3,333.32 | 2,113.58 / 2,176.69 / 1,952.37 | Missed in all runs |
+
+- All three performance runs passed: **4 passed, 45 deselected** each; the one existing Starlette/httpx TestClient deprecation warning remained. Critical delivery started the mock provider in **58.74 ms** and **67.47 ms** in the two instrumented runs while normal work was blocked. This meets the 100 ms critical-start target in those local test runs.
+- The benchmark is in-process (`httpx` ASGI transport), exercises real RS256 authentication and the local PostgreSQL test database, and does not include network/TLS/load-balancer latency or provider calls. It times a burst of N submissions followed by N status reads. It is a development baseline, not a production capacity result.
+- Pool configuration distinction: production application engine in `app/database/session.py` is configured for `pool_size=10` and `max_overflow=20`; the benchmark's `tests/test_postgres_queue.py` fixture creates a separate engine without those parameters, so SQLAlchemy defaults apply (5 pooled connections plus 10 overflow). The instrumented pool numbers below describe this test fixture, not the runtime pool configuration.
+
+### Profile and bottleneck evidence
+
+- Temporary SQLAlchemy event instrumentation across the three concurrent API benchmark cases measured async pool checkout waits: **p50 547.726 ms, p95 2,024.679 ms, p99 2,787.455 ms, maximum 3,112.085 ms** over 689 checkouts. The sample includes fixture setup and teardown as well as request traffic, so it is a strong saturation signal but not a production pool-wait distribution. The benchmark's 5+10 pool is smaller than the configured runtime pool.
+- Instrumented statement execution totals across the same benchmark process: rate-limit counter upsert 338 statements, **88.642 ms average**; service/public-key lookup 351 statements, **54.582 ms average**; queued-email statements 394, **32.876 ms average**. These are aggregate client-side statement durations and include database lock/network wait, not pure PostgreSQL CPU time.
+- Existing application stage histograms over the three loads recorded 326 service lookups totaling 342.902 seconds (**1,052 ms mean**), 163 queue insertion stages totaling 122.641 seconds (**752 ms mean**), 160 email lookups totaling 42.362 seconds (**265 ms mean**), and 163 template render stages totaling 0.093 seconds (**0.57 ms mean**). Service lookup stage currently wraps `AsyncSession.execute`, so it includes connection checkout and query execution. Queue insertion stage includes ORM/cryptographic preparation, SQL, and commit. These values identify database wait and persistence as the cost center; template rendering is negligible.
+- Warm-token authentication CPU check: 3,000 synthetic cached-key RS256 verifications, **0.291 ms mean, 0.232 ms p50, 0.518 ms p95, 0.826 ms p99**. This isolates signature/claims verification and excludes DB lookup and the shared rate limit. RSA verification is not the high-latency cause in this profile.
+- The authenticated service lookup retrieves the service and public-key rows for every API call. The parsed RSA key is cached by PEM, while active/revoked status stays database-backed. Authentication then upserts and commits the same `service_request_limits` row for a given service and UTC minute. That row lock serializes requests from that service. Queue submission performs its own durable insert/notification and commit. Status reads still pay the shared limiter path before their email lookup.
+- The counter upsert's average observed execution time (88.6 ms) and the pool's long checkout tail under load make the shared counter and pool saturation the leading bottlenecks. Exact PostgreSQL row-lock wait was not separated from statement/network time in this audit; confirm it with wait-event/lock sampling in the next controlled profile before selecting a limiter design. Raising the pool alone could move contention to PostgreSQL and should not be treated as a fix without measurement.
+
+### Database analysis
+
+- Guarded, read-only inspection of local `logsbee_email`: PostgreSQL reported `max_connections=100`, `shared_buffers=128 MiB`, `work_mem=4 MiB`, `effective_cache_size=4 GiB`; at inspection time there was 1 active and 4 idle session(s). These are local machine settings and are not representative of production hardware.
+- `pg_stat_statements` is not installed, so persistent query aggregates were unavailable. Query plans were examined with `EXPLAIN` (not `EXPLAIN ANALYZE`) against the migrated local development schema. Service-key lookup uses the unique `service_public_keys.key_id` index then the `service_clients` primary key; rate counter uses its composite primary key; queue claim uses `ix_queued_emails_claim`. No missing index was evident for these representative query shapes. The queue plan used an index scan with the expected pending-state and availability filters. Row counts are local and do not establish plan quality at production volume.
+- Findings do not support template compilation, provider calls, queue-claim indexing, or RS256 CPU as causes of these API p95s. Main contributors are checkout contention in the benchmark pool, serialized per-service rate-limit updates, and multiple sequential database round trips on authenticated submission/status paths. The relative contribution of pool wait vs. limiter row lock remains to be measured on the configured runtime engine.
+
+### Prioritized next implementation tasks (do not change security requirements)
+
+1. **P0 — improve attribution first.** Add bounded, payload-free metrics for pool checkout wait/timeout and separate durations for service/key lookup, rate-counter update, token verification, queue statement, and commit. Do not add service IDs, recipients, JWTs, key material, request content, or unbounded labels. Preserve live DB checks for activation and revocation, strict RS256/claims checks, product and permission isolation, and the per-service request cap.
+2. **P0 — make the baseline representative.** Run a fixed-warmup, repeated 10/50/100 profile against a separately started local Uvicorn process using the actual `app.database.session.engine` (10 pooled + 20 overflow). Retain in-process numbers as a diagnostic comparison. Collect p50/p95/p99, errors, throughput, pool wait, PostgreSQL lock/wait events, and query timings for both submission and status. Keep the load below/within configured rate limits or report 429 separately. No production deployment or separate DB server is needed.
+3. **P1 — remove or reduce hot-row limiter serialization safely.** Prototype PostgreSQL-only limiter designs and benchmark strict cap behavior across concurrent callers and multiple API processes. Compare the current atomic per-service/minute upsert with a bounded quota-lease or safely partitioned counter design; document any conservative under-utilization tradeoff. Do not add Redis or weaken the distributed per-service limit. Retain correct 429 and `Retry-After` behavior, UTC boundaries, service isolation, and concurrency tests. Select a design only after measured lock waits and correctness tests.
+4. **P1 — reduce authentication DB work without caching revocation state.** Project only needed fields from the service/key join and benchmark it. Continue consulting the database for client/key activation and revocation on every request unless a separately reviewed revocation-safe mechanism is proven. Keep the parsed public-key cache, strict algorithm allowlist, issuer/audience/subject/time/key-id/product/scope validation, and key rotation semantics.
+5. **P2 — reduce submission/status round trips only where transaction semantics permit.** Profile current commits and inspect whether limiter consumption and queue persistence can share a transaction while preserving `429` enforcement, idempotency, durable insert-before-202, post-commit notification semantics, and rollback correctness. Avoid holding transactions over provider I/O. Add/adjust targeted PostgreSQL tests before any such change.
+6. Re-run regression, security, limiter concurrency, OpenAPI, and performance verification after each accepted implementation. Compare against the table above and the 100 ms p95 targets; do not claim target achievement until repeated results pass on a representative runtime setup.
+
+### Exact current state and resume
+
+- Performance audit is complete; application implementation has not started. Only this handoff update is intended to be uncommitted.
+- Next task: implement P0 measurement attribution, then capture the actual Uvicorn/runtime-engine baseline and PostgreSQL lock waits before selecting a limiter redesign. Relevant current files: `app/database/session.py`, `app/api/authentication.py`, `app/services/service_authentication.py`, `app/services/email_queue.py`, `app/api/emails.py`, `app/core/observability.py`, and `tests/test_postgres_queue.py`.
+- Verification command for existing baseline: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s`. This command was run three times for this audit; every run passed all 4 selected performance tests.
+- The complete Sections 1–28 requirements above remain unchanged. Preserve every listed security, privacy, reliability, architecture, branch, deployment, and repository restriction during optimization.
