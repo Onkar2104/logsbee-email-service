@@ -1349,8 +1349,8 @@ Begin development now.
 - Current phase: Phase 3 — Email providers (provider adapter foundation implemented; phase incomplete).
 - Current subtask: Add SMTP adapter coverage, provider payload/error cases, then complete the remaining Phase 3 provider requirements.
 - Git branch: `feature/email-service`, branched from clean `main`.
-- Recent commits: `04ce7b9 Add service client authentication foundation`; `202dcca Initialize email service application foundation`; initial `8d484d0`.
-- Working tree: Phase 3 provider adapter files and CLI additions are uncommitted but pass tests, lint, and type checks.
+- Recent commits: `351b1f1 Add email provider adapter foundation`; `04ce7b9 Add service client authentication foundation`; `202dcca Initialize email service application foundation`; initial `8d484d0`.
+- Working tree: clean after verified checkpoint commit `351b1f1`.
 - Python 3.12.10 virtual environment: `.venv`; use `.\.venv\Scripts\python.exe` explicitly.
 - Dependencies are installed in `.venv` from `requirements-dev.txt`.
 - PostgreSQL and provider servers are not running; no live integrations have been tested.
@@ -1396,3 +1396,4 @@ Add mocked SMTP and adapter request/response tests. Inspect provider payload cor
 
 ## Resume instructions
 Read all approved requirements above. Verify current Git branch/status/log and preserve uncommitted work. Use `.venv` explicitly. Continue from the exact task above and proceed through the remaining phases. If a new conversation is needed, use the verbatim continuation prompt in Section 28.4.
+
