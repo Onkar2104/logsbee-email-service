@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 
 
@@ -16,6 +17,11 @@ class EmailContent:
     html_body: str | None = None
     text_body: str | None = None
     reply_to: str | None = None
+    expires_at: datetime | None = None
+
+    def ensure_delivery_window(self) -> None:
+        if self.expires_at is not None and self.expires_at <= datetime.now(UTC):
+            raise EmailProviderError("Email delivery window expired", ProviderFailureKind.EXPIRED)
 
 
 @dataclass(frozen=True)
@@ -32,6 +38,7 @@ class ProviderFailureKind(StrEnum):
     PERMANENT = "permanent"
     RETRYABLE = "retryable"
     AMBIGUOUS = "ambiguous"
+    EXPIRED = "expired"
 
 
 class EmailProviderError(RuntimeError):

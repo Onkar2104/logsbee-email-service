@@ -1,7 +1,8 @@
 """SQLAlchemy database models."""
 
+from app.models.email_queue import EmailAttempt, QueuedEmail, WorkerHeartbeat
 from app.models.service_client import ServiceClient
 from app.models.service_public_key import ServicePublicKey
 
-__all__ = ["ServiceClient", "ServicePublicKey"]
+__all__ = ["EmailAttempt", "QueuedEmail", "ServiceClient", "ServicePublicKey", "WorkerHeartbeat"]
 

@@ -1345,52 +1345,35 @@ Begin development now.
 
 # Progress checkpoint
 
-## Current state
-- Current phase: Phase 3 — Email provider adapter core complete; live provider checks and cross-phase reliability work remain.
-- Exact next subtask: Phase 4 — durable PostgreSQL email queue and separate worker.
-- Git branch: `feature/email-service`, created from clean `main`.
-- Recent commits: `f75d765 Complete core email provider adapters`; `510eedd Record provider implementation checkpoint`; `351b1f1 Add email provider adapter foundation`; `04ce7b9 Add service client authentication foundation`; `202dcca Initialize email service application foundation`; initial `8d484d0`.
-- Working tree: clean after verified Phase 3 checkpoint `f75d765`; `.venv` is ignored.
-- Python 3.12.10 virtual environment exists at `.venv`; explicitly use `.\.venv\Scripts\python.exe`.
-- Runtime and development dependencies installed in `.venv`.
-- PostgreSQL, Docker, SMTP and provider endpoints are not running/configured for live integration testing.
+## Current state — 13 December 2026
 
-## Phase 1 — complete
-FastAPI app factory, settings, `/health` and `/ready`, async SQLAlchemy/Alembic foundation, optional PostgreSQL/Mailpit compose, `.env.example`, Python tooling, README quick start. Original phase checks: 2 tests passed; Ruff and mypy passed.
+- Branch: `feature/email-service`. Previously clean at `3facb1b`. The verified Phase 4 checkpoint commit contains this update.
+- Python: 3.12.10 in the existing `.venv`. Use `.\.venv\Scripts\python.exe` and the matching tool executables.
+- The next implementation phase is Phase 5, repository templates and branding. Existing-server migration and test commands still need valid local URLs.
+- Phase 1 delivered FastAPI startup, `/health`, `/ready`, async SQLAlchemy, and Alembic. Phase 2 delivered the credential models, RS256 verification and local scripts. Key cache, activation/revocation workflow, token limits, and typed errors still need refinement. Phase 3 delivered Mailjet, Brevo, Resend, SMTP, and mock adapters with pacing and HTTP client reuse. Live provider delivery remains unverified.
 
-## Phase 2 — core complete; live/database refinements pending
-Implemented client and public-key models, migration `0001_service_credentials`, RS256 verification of kid/algorithm/signature/issuer/audience/subject/exp/iat/nbf, product and permission checks, DB-backed auth dependencies, registration and short-lived JWT commands. Tests use generated RSA keys. Phase checks (including CLI additions): 9 tests passed; Ruff and mypy passed. Remaining: safe public-key caching/rotation behavior, comprehensive typed OpenAPI error responses, live PostgreSQL migration test, operational revocation/activation checks.
+## Local PostgreSQL and Phase 4
 
-## Phase 3 — adapter core complete
-- Common provider API and failure types: permanent, retryable, ambiguous.
-- Mailjet, Brevo, Resend HTTP adapters with provider payloads, auth, response IDs, pooled HTTPX client reuse and configurable timeout.
-- SMTP adapter supports none/STARTTLS/SSL, uses a worker thread to avoid blocking async I/O, and classifies common SMTP errors.
-- Mock adapter and environment-based provider factory. Provider selection defaults to SMTP; selected provider API credentials are required and never hardcoded.
-- Configurable per-provider request pacing is applied by HTTP and SMTP providers.
-- Offline tests use HTTPX mock transports and a mocked SMTP send. They verify acceptance IDs, retryable 429, permanent 401, ambiguous timeout and default SMTP selection.
-- Latest checks: `.\.venv\Scripts\python.exe -m pytest -q` — 18 passed with one upstream Starlette/httpx deprecation warning; Ruff passed; mypy passed (30 source files).
-- Live provider/authentication tests are pending credentials and local SMTP/PostgreSQL availability.
+- The user has created the development database `logsbee_email` and test database `logsbee_email_test` on their existing local server. It responded at loopback port 5432. PostgreSQL rejected the credentials in the ignored root `.env`. A dedicated `TEST_DATABASE_URL` was absent.
+- `DATABASE_URL` is resolved from the shell, selected environment file, then root `.env`. Tests use only `TEST_DATABASE_URL` from the shell or ignored `env/.env.test`. The checked-in `env/.env.test.example` and README provide the format and commands. No credentials were added to tracked files.
+- `scripts/local_database.py` checks the selected local URL and the database name returned by PostgreSQL before changing schema. Its `development upgrade` and `test upgrade` actions remain to be run on the user's server after the URLs are configured.
+- Alembic head is `0002_email_queue`. `0001_service_credentials` creates `service_clients` and `service_public_keys`. `0002_email_queue` adds `queued_emails`, `email_attempts`, and `worker_heartbeats`.
+- `app/services/email_queue.py` implements encrypted submissions, concurrent idempotency, priority claims with SKIP LOCKED, scheduling, expiration, cancellation, attempt history, retry backoff, and lease recovery. Abandoned claims with a started provider attempt end as `delivery_unknown`. Reconciliation via authenticated provider events remains pending.
+- `app/workers/email_worker.py` runs independently with LISTEN/NOTIFY, polling, configurable concurrency, critical capacity reservation, leases, heartbeat, and graceful shutdown. Failed, expired, cancelled, and accepted payloads are cleared. Key rotation and retention are pending in Phase 7.
+- New settings include `EMAIL_WORKER_POLL_SECONDS`, `EMAIL_WORKER_LEASE_SECONDS`, `EMAIL_WORKER_HEARTBEAT_SECONDS`, `EMAIL_RETRY_INITIAL_SECONDS`, `EMAIL_RETRY_MAX_SECONDS`, and the required queue encryption key `EMAIL_ENCRYPTION_KEY`.
 
-## Phase 4–9
-Not started. PostgreSQL queue/worker, templates, email submission/status/cancellation APIs, circuit breaker/failover, encryption and retention, provider usage/health monitoring, Prometheus metrics, performance/load tests, CI, and complete README remain pending. Continue through all approved requirements.
+## Actual verification
 
-## Key files
-- App and DB: `app/main.py`, `app/core/settings.py`, `app/database/`, `alembic.ini`, `alembic/`.
-- Authentication: `app/models/`, `app/services/service_authentication.py`, `app/api/authentication.py`, `scripts/register_service_client.py`, `scripts/create_service_token.py`.
-- Providers: `app/providers/` including `base.py`, `mailjet.py`, `brevo.py`, `resend.py`, `smtp.py`, `mock.py`, `factory.py`, `rate_limit.py`.
-- Tests: `tests/test_health.py`, `tests/test_service_authentication.py`, `tests/test_email_providers.py`.
-- Setup: `.env.example`, `docker-compose.yml`, `requirements*.txt`, `pyproject.toml`, `README.md`.
+- PostgreSQL 17, disposable localhost instance, only `logsbee_email_test`. The standard pg_ctl startup failed with a Windows restricted token error. Starting the PostgreSQL executable directly worked. The temporary instance was stopped after verification.
+- `python -m scripts.local_database test upgrade` on the disposable instance applied both revisions and reported `0002_email_queue`.
+- `python -m pytest -q --require-postgres` against the disposable instance passed **30 tests**, including six PostgreSQL cases. Test schemas were created and cleaned up only inside the guarded test database. One existing Starlette/httpx deprecation warning remains.
+- With no test URL, `python -m pytest -q` passed 24 unit tests with six PostgreSQL tests skipped. Ruff passed, mypy passed for 38 source files, and Alembic offline SQL generation passed.
+- Existing-server connectivity has not been authenticated. No migration was applied to either database on that server. No other LogsBee database was changed.
 
-## Security and known limitations
-- `.env`, local env files, `*.pem`, and `*.key` are ignored. No real credentials/tokens or other LogsBee repositories were modified.
-- HTTP timeout outcomes are treated as ambiguous. Exactly-once delivery cannot be guaranteed with external providers; reconciliation is not implemented yet.
-- Queue payload encryption, retention, suppression, rate limits by client, circuit breaker, automatic safe failover, provider health/usage metrics are pending.
-- No deployment or merge occurred. Branch remains `feature/email-service`.
-- README is an initial quick start, not final documentation.
+## Next task and remaining acceptance work
 
-## Exact next implementation task
-Implement Phase 4 schema/models/migration for durable email queue, idempotency, attempts, scheduling/expiration, priority and worker heartbeat. Add concurrency-safe `FOR UPDATE SKIP LOCKED` claiming, PostgreSQL LISTEN/NOTIFY with polling fallback, a separate configurable worker process, retries/leases/recovery/cancellation/dead letters. Keep DB transactions short and implement tests for concurrency and delivery state transitions. First check PostgreSQL/Docker availability; no existing databases may be changed. Run tests after the phase and update this file with actual results.
-
-## Resume instructions
-Read all approved requirements above. Verify Git branch, status, recent commits, migration state and test results. Preserve work and use `.venv` explicitly. Continue from Phase 4 as stated above, then proceed through remaining phases. If starting another conversation, use the exact continuation prompt in Section 28.4.
-
+1. Implement Phase 5 Jinja templates with strict variable validation, versioning, shared branding, HTML and plain text output, and previews. Verify rendering and escaping.
+2. Finish Phase 6 APIs, product isolation, typed Swagger responses, provider circuit breaker, failover, authenticated webhooks, suppression, and usage.
+3. Finish Phase 7 encryption rotation, protection and retention maintenance, Phase 8 monitoring and performance tests, and Phase 9 CI, documentation and final verification.
+4. When corrected URLs are saved, run the four guarded check/upgrade commands in README and `python -m pytest -m postgres --require-postgres -q` against the user's separate test database. Do not enter credentials into tool arguments or handoff notes.
+5. Continue using this file and the exact continuation prompt in Section 28.4. No merge or deployment has occurred.

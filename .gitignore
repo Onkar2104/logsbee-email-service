@@ -9,6 +9,7 @@ htmlcov/
 .env
 env/.env.development
 env/.env.production
+env/.env.test
 *.pem
 *.key
 *.log

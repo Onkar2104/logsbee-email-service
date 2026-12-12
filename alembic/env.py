@@ -3,16 +3,16 @@
 import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import pool
-from sqlalchemy.ext.asyncio import async_engine_from_config
+from sqlalchemy import Connection, pool
+from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.models  # noqa: F401
 from alembic import context
+from app.core.event_loop import create_event_loop
 from app.core.settings import get_settings
 from app.database.base import Base
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
@@ -22,7 +22,7 @@ target_metadata = Base.metadata
 def run_migrations_offline() -> None:
     """Run migrations without a live database connection."""
     context.configure(
-        url=config.get_main_option("sqlalchemy.url"),
+        dialect_name="postgresql",
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -31,7 +31,7 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def run_sync_migrations(connection: object) -> None:
+def run_sync_migrations(connection: Connection) -> None:
     """Run migration operations against a synchronous connection bridge."""
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
@@ -40,18 +40,21 @@ def run_sync_migrations(connection: object) -> None:
 
 async def run_async_migrations() -> None:
     """Create the async connection and invoke the synchronous migration runner."""
-    connectable = async_engine_from_config(
-        config.get_section(config.config_ini_section, {}) or {},
-        prefix="sqlalchemy.",
+    connectable = create_async_engine(
+        get_settings().database_url,
         poolclass=pool.NullPool,
     )
-    async with connectable.connect() as connection:
-        await connection.run_sync(run_sync_migrations)
-    await connectable.dispose()
+    try:
+        async with connectable.connect() as connection:
+            await connection.run_sync(run_sync_migrations)
+    finally:
+        await connectable.dispose()
 
 
 if context.is_offline_mode():
     run_migrations_offline()
+elif (connection := config.attributes.get("connection")) is not None:
+    run_sync_migrations(connection)
 else:
-    asyncio.run(run_async_migrations())
+    asyncio.run(run_async_migrations(), loop_factory=create_event_loop)
 

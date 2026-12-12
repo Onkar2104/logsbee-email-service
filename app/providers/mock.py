@@ -12,6 +12,7 @@ class MockEmailProvider(EmailProvider):
         self.sent_emails: list[EmailContent] = []
 
     async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
+        email_content.ensure_delivery_window()
         self.sent_emails.append(email_content)
         return EmailDeliveryResult(
             provider_name=self.provider_name,

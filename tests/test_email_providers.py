@@ -3,6 +3,7 @@
 import httpx
 import pytest
 
+from app.core.settings import Settings
 from app.providers.base import EmailContent, EmailProviderError, ProviderFailureKind
 from app.providers.brevo import BrevoProvider
 from app.providers.factory import create_email_provider
@@ -92,17 +93,17 @@ async def test_smtp_provider_sends_without_blocking_the_event_loop(
         security="none",
         timeout_seconds=1,
     )
-    sent: list[tuple[object, str]] = []
+    sent: list[tuple[object, EmailContent]] = []
 
-    def record_message(message: object, sender_email: str) -> None:
-        sent.append((message, sender_email))
+    def record_message(message: object, content: EmailContent) -> None:
+        sent.append((message, content))
 
     monkeypatch.setattr(provider, "_send_blocking", record_message)
 
     result = await provider.send_email(email_content)
 
     assert result.provider_name == "smtp"
-    assert sent[0][1] == "no-reply@example.test"
+    assert sent[0][1].sender_email == "no-reply@example.test"
 
 
 @pytest.mark.asyncio
@@ -128,6 +129,6 @@ async def test_http_provider_classifies_provider_rejections(
 
 
 def test_provider_factory_defaults_to_smtp() -> None:
-    provider = create_email_provider()
+    provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
 
     assert isinstance(provider, SmtpProvider)

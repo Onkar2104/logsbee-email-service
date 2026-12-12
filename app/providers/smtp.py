@@ -2,6 +2,7 @@
 
 import asyncio
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from app.providers.base import (
@@ -54,7 +55,8 @@ class SmtpProvider(EmailProvider):
 
         try:
             await self._rate_limiter.wait_for_permit()
-            await asyncio.to_thread(self._send_blocking, message, email_content.sender_email)
+            email_content.ensure_delivery_window()
+            await asyncio.to_thread(self._send_blocking, message, email_content)
         except smtplib.SMTPAuthenticationError as error:
             raise EmailProviderError(
                 "SMTP authentication failed", ProviderFailureKind.PERMANENT
@@ -70,23 +72,31 @@ class SmtpProvider(EmailProvider):
                 else ProviderFailureKind.PERMANENT
             )
             raise EmailProviderError("SMTP server rejected the message", failure_kind) from error
-        except (smtplib.SMTPServerDisconnected, TimeoutError) as error:
+        except (smtplib.SMTPException, OSError) as error:
             raise EmailProviderError(
                 "SMTP connection ended without a delivery result; outcome is ambiguous",
                 ProviderFailureKind.AMBIGUOUS,
             ) from error
         return EmailDeliveryResult(provider_name=self.provider_name, provider_message_id=None)
 
-    def _send_blocking(self, message: EmailMessage, sender_email: str) -> None:
+    def _send_blocking(self, message: EmailMessage, email_content: EmailContent) -> None:
         """Perform synchronous SMTP operations in a worker thread."""
-        smtp_connection_class = smtplib.SMTP_SSL if self.security == "ssl" else smtplib.SMTP
-        with smtp_connection_class(
-            self.host,
-            self.port,
-            timeout=self.timeout_seconds,
-        ) as connection:
+        connection: smtplib.SMTP
+        if self.security == "ssl":
+            connection = smtplib.SMTP_SSL(
+                self.host,
+                self.port,
+                timeout=self.timeout_seconds,
+                context=ssl.create_default_context(),
+            )
+        else:
+            connection = smtplib.SMTP(self.host, self.port, timeout=self.timeout_seconds)
+        try:
             if self.security == "starttls":
-                connection.starttls()
+                connection.starttls(context=ssl.create_default_context())
             if self.username:
                 connection.login(self.username, self.password)
-            connection.send_message(message, from_addr=sender_email)
+            email_content.ensure_delivery_window()
+            connection.send_message(message, from_addr=email_content.sender_email)
+        finally:
+            connection.close()
