@@ -1,6 +1,7 @@
 """Authenticated email submission, status, and delivery management."""
 
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from starlette.responses import Response
 
 from app.api.authentication import DatabaseSession, require_service_permission
 from app.core.errors import ApiSuccess, ResponseCode, error_responses
+from app.core.observability import STAGE_DURATION
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import get_settings
 from app.database.session import session_factory
@@ -156,7 +158,9 @@ async def enqueue_emails(
     database: DatabaseSession,
     queue: EmailQueue,
 ) -> list[EmailStatusData]:
-    submissions = [build_submission(request, identity) for request in requests]
+    with STAGE_DURATION.labels("template_rendering").time():
+        submissions = [build_submission(request, identity) for request in requests]
+    started = perf_counter()
     try:
         emails = [
             EmailStatusData.from_email(await queue.submit(database, item)) for item in submissions
@@ -168,6 +172,7 @@ async def enqueue_emails(
     except ValueError:
         raise HTTPException(status_code=422, detail="Email delivery schedule is invalid") from None
     await database.commit()
+    STAGE_DURATION.labels("queue_insertion").observe(perf_counter() - started)
     return emails
 
 
@@ -211,7 +216,8 @@ async def get_owned_email(
     )
     if lock:
         query = query.with_for_update()
-    email = await database.scalar(query)
+    with STAGE_DURATION.labels("email_lookup").time():
+        email = await database.scalar(query)
     if email is None:
         raise HTTPException(status_code=404, detail="Email was not found")
     return email

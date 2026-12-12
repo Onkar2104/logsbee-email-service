@@ -4,6 +4,8 @@ import asyncio
 import logging
 import signal
 from dataclasses import replace
+from datetime import UTC, datetime
+from time import perf_counter
 from uuid import uuid4
 
 from psycopg import AsyncConnection, Error
@@ -11,6 +13,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.event_loop import create_event_loop
+from app.core.observability import log_event
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import Settings, get_settings
 from app.database.session import engine, session_factory
@@ -109,6 +112,7 @@ class EmailWorker:
             await wait_for_event(self.wake, self.settings.email_worker_poll_seconds)
 
     async def deliver_claim(self, claim: EmailClaim) -> None:
+        started = perf_counter()
         done = asyncio.Event()
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self.renew_lease(claim, done))
@@ -118,6 +122,12 @@ class EmailWorker:
                 logger.warning("queue_delivery_database_unavailable")
             finally:
                 done.set()
+                if self.settings.performance_timing_enabled:
+                    log_event(
+                        "worker_claim",
+                        email_id=str(claim.email_id),
+                        duration_seconds=round(perf_counter() - started, 6),
+                    )
 
     async def try_providers(self, claim: EmailClaim) -> None:
         for index, provider in enumerate(self.providers):
@@ -133,6 +143,7 @@ class EmailWorker:
                     return
                 if work is None:
                     return
+                began_at = datetime.now(UTC)
                 content = replace(
                     work.content, expires_at=work.expires_at, attempt_id=work.attempt_id
                 )
@@ -149,6 +160,17 @@ class EmailWorker:
                     attempt_id=work.attempt_id,
                     allow_failover=index < len(self.providers) - 1,
                 )
+                if self.settings.performance_timing_enabled:
+                    finished_at = datetime.now(UTC)
+                    log_event(
+                        "email_attempt_finished",
+                        email_id=str(claim.email_id),
+                        provider=provider.provider_name,
+                        queue_wait_seconds=max(0.0, (began_at - work.available_at).total_seconds()),
+                        elapsed_since_submission_seconds=(
+                            finished_at - work.queued_at
+                        ).total_seconds(),
+                    )
             finally:
                 await self.health.record(permit, outcome)
             if not keep_claim:
@@ -160,6 +182,7 @@ class EmailWorker:
         provider: EmailProvider,
         content: EmailContent,
     ) -> EmailDeliveryResult | ProviderFailureKind:
+        started = perf_counter()
         try:
             async with asyncio.timeout(self.settings.email_provider_timeout_seconds * 4):
                 return await provider.send_email(content)
@@ -168,6 +191,13 @@ class EmailWorker:
         except Exception:
             logger.warning("provider_delivery_outcome_unknown")
             return ProviderFailureKind.AMBIGUOUS
+        finally:
+            if self.settings.performance_timing_enabled:
+                log_event(
+                    "provider_attempt",
+                    provider=provider.provider_name,
+                    duration_seconds=round(perf_counter() - started, 6),
+                )
 
     async def renew_lease(self, claim: EmailClaim, done: asyncio.Event) -> None:
         interval = self.settings.email_worker_lease_seconds / 3

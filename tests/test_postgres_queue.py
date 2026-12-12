@@ -8,6 +8,8 @@ import secrets
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from math import ceil
+from time import perf_counter
 from uuid import UUID, uuid4
 
 import jwt
@@ -601,3 +603,140 @@ async def test_service_rate_limit_is_shared_across_database_sessions(
 
     outcomes = await asyncio.gather(*(consume_allowance() for _ in range(4)))
     assert sorted(outcomes) == [200, 200, 429, 429]
+
+
+@pytest.mark.performance
+@pytest.mark.parametrize("concurrency", [10, 50, 100])
+async def test_email_api_concurrent_load(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    concurrency: int,
+) -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = private_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    permissions = ["email:send", "email:read", "metrics:read"]
+    async with queue.sessions.begin() as session:
+        service = await session.get_one(ServiceClient, submission.service_client_id)
+        service.authorized_permissions = permissions
+        session.add(
+            ServicePublicKey(
+                service_client_id=service.id,
+                key_id="load-test-key",
+                public_key_pem=pem.decode(),
+                is_active=True,
+            )
+        )
+    now = datetime.now(UTC)
+    token = jwt.encode(
+        {
+            "iss": "queue-test",
+            "aud": "email-tests",
+            "sub": "benchmark",
+            "product": "logsbee",
+            "permissions": permissions,
+            "iat": now,
+            "exp": now + timedelta(minutes=4),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "load-test-key"},
+    )
+
+    async def database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    api = create_app()
+    api.dependency_overrides[get_database_session] = database_session
+    api.dependency_overrides[get_email_queue] = lambda: queue
+    async with AsyncClient(
+        transport=ASGITransport(app=api),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+
+        async def submit_sample(index: int) -> tuple[str, float]:
+            began = perf_counter()
+            response = await client.post(
+                "/api/v1/emails/send",
+                json={
+                    "recipient": "load@example.com",
+                    "idempotency_key": f"load-{index}",
+                    "template_name": "welcome",
+                },
+            )
+            elapsed = (perf_counter() - began) * 1000
+            assert response.status_code == 202
+            return response.json()["data"]["email_id"], elapsed
+
+        async def read_status(email_id: str) -> float:
+            began = perf_counter()
+            response = await client.get(f"/api/v1/emails/{email_id}")
+            elapsed = (perf_counter() - began) * 1000
+            assert response.status_code == 200
+            return elapsed
+
+        await submit_sample(-1)
+        samples = await asyncio.gather(*(submit_sample(index) for index in range(concurrency)))
+        requests = await asyncio.gather(*(read_status(email_id) for email_id, _ in samples))
+        rank = ceil(0.95 * concurrency) - 1
+        submission_p95 = sorted(sample[1] for sample in samples)[rank]
+        status_p95 = sorted(requests)[rank]
+        print(
+            f"concurrency={concurrency} submission_p95_ms={submission_p95:.2f} "
+            f"status_p95_ms={status_p95:.2f}"
+        )
+        metrics = await client.get("/metrics")
+        assert metrics.status_code == 200
+        assert "logsbee_email_http_duration_seconds" in metrics.text
+        assert 'logsbee_email_rows{state="queued"}' in metrics.text
+        assert "load@example.com" not in metrics.text and token not in metrics.text
+
+
+@pytest.mark.performance
+async def test_critical_delivery_uses_reserved_capacity_under_normal_load(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+) -> None:
+    normal_started = asyncio.Event()
+    release_normal = asyncio.Event()
+    critical_accepted = asyncio.Event()
+
+    class BlockingNormalProvider(MockEmailProvider):
+        async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
+            if email_content.subject == "Critical OTP":
+                critical_accepted.set()
+                return await super().send_email(email_content)
+            normal_started.set()
+            await release_normal.wait()
+            return await super().send_email(email_content)
+
+    for index in range(10):
+        await submit(queue, replace(submission, idempotency_key=f"existing-normal-{index}"))
+    settings = get_settings().model_copy(
+        update={
+            "email_worker_poll_seconds": 0.05,
+            "email_worker_concurrency": 2,
+        }
+    )
+    worker = EmailWorker(settings, queue, BlockingNormalProvider())
+    run = asyncio.create_task(worker.run())
+    try:
+        await asyncio.wait_for(normal_started.wait(), 4)
+        started = perf_counter()
+        await submit(
+            queue,
+            replace(
+                submission,
+                idempotency_key="critical-otp",
+                priority=EmailPriority.CRITICAL,
+                content=replace(submission.content, subject="Critical OTP"),
+            ),
+        )
+        await asyncio.wait_for(critical_accepted.wait(), 4)
+        print(f"critical_provider_start_ms={(perf_counter() - started) * 1000:.2f}")
+        assert not release_normal.is_set()
+    finally:
+        worker.stop()
+        release_normal.set()
+        await asyncio.wait_for(run, 5)

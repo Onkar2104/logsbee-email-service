@@ -1,0 +1,81 @@
+"""Request correlation, process metrics, and structured timing logs."""
+
+import json
+import logging
+from datetime import UTC, datetime
+from time import perf_counter
+from uuid import UUID, uuid4
+
+from prometheus_client import CollectorRegistry, Counter, Histogram
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+REGISTRY = CollectorRegistry()
+REQUESTS = Counter(
+    "logsbee_email_http_requests",
+    "HTTP requests handled by this API process",
+    ["method", "route", "status"],
+    registry=REGISTRY,
+)
+REQUEST_DURATION = Histogram(
+    "logsbee_email_http_duration_seconds",
+    "HTTP request duration",
+    ["method", "route"],
+    registry=REGISTRY,
+)
+STAGE_DURATION = Histogram(
+    "logsbee_email_stage_duration_seconds",
+    "Email API operation duration",
+    ["stage"],
+    registry=REGISTRY,
+)
+logger = logging.getLogger("logsbee_email")
+logger.setLevel(logging.INFO)
+
+
+def log_event(event: str, **fields: str | int | float) -> None:
+    logger.info(json.dumps({"timestamp": datetime.now(UTC).isoformat(), "event": event, **fields}))
+
+
+class RequestObservability:
+    def __init__(self, app: ASGIApp, *, log_timings: bool) -> None:
+        self.app = app
+        self.log_timings = log_timings
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        supplied_id = Headers(scope=scope).get("x-request-id")
+        try:
+            request_id = str(UUID(supplied_id)) if supplied_id else str(uuid4())
+        except ValueError:
+            request_id = str(uuid4())
+        started = perf_counter()
+        status = 500
+
+        async def send_with_request_id(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                MutableHeaders(scope=message)["x-request-id"] = request_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        finally:
+            route = getattr(scope.get("route"), "path", "unmatched")
+            raw_method = scope["method"]
+            method = raw_method if raw_method in {"GET", "POST", "HEAD", "OPTIONS"} else "OTHER"
+            duration = perf_counter() - started
+            REQUESTS.labels(method, route, str(status)).inc()
+            REQUEST_DURATION.labels(method, route).observe(duration)
+            if self.log_timings:
+                log_event(
+                    "http_request",
+                    request_id=request_id,
+                    method=method,
+                    route=route,
+                    status=status,
+                    duration_seconds=round(duration, 6),
+                )

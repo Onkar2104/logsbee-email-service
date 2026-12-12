@@ -55,6 +55,8 @@ class EmailWork:
     content: EmailContent
     expires_at: datetime | None
     attempt_id: UUID
+    queued_at: datetime
+    available_at: datetime
 
 
 @dataclass(frozen=True)
@@ -97,12 +99,10 @@ class EmailQueue:
             QueuedEmail.product == request.product,
             QueuedEmail.idempotency_key == request.idempotency_key,
         )
-        existing = await session.scalar(select(QueuedEmail).where(*identity))
-        if existing is None:
-            if expires_at is not None and expires_at <= available_at:
-                raise ValueError("Expiration must be later than the first eligible delivery time")
+        has_delivery_window = expires_at is None or expires_at > available_at
+        if has_delivery_window:
             email_id = uuid4()
-            statement = (
+            inserted = (
                 insert(QueuedEmail)
                 .values(
                     id=email_id,
@@ -119,12 +119,18 @@ class EmailQueue:
                 )
                 .on_conflict_do_nothing(constraint="uq_queued_emails_idempotency")
                 .returning(QueuedEmail)
+                .cte("inserted_email")
             )
-            created = await session.scalar(statement)
+            created: QueuedEmail | None = await session.scalar(
+                select(QueuedEmail).from_statement(
+                    select(inserted, func.pg_notify(QUEUE_CHANNEL, ""))
+                )
+            )
             if created is not None:
-                await session.execute(select(func.pg_notify(QUEUE_CHANNEL, "")))
                 return created
-            existing = await session.scalar(select(QueuedEmail).where(*identity))
+        existing = await session.scalar(select(QueuedEmail).where(*identity))
+        if existing is None and not has_delivery_window:
+            raise ValueError("Expiration must be later than the first eligible delivery time")
         if existing is None or not hmac.compare_digest(existing.request_digest, digest):
             raise IdempotencyConflict("Idempotency key has already been used for another request")
         return existing
@@ -216,7 +222,9 @@ class EmailQueue:
                     started_at=now,
                 )
             )
-            return EmailWork(content, email.expires_at, attempt_id)
+            return EmailWork(
+                content, email.expires_at, attempt_id, email.created_at, email.available_at
+            )
 
     @staticmethod
     async def latest_attempt(session: AsyncSession, lease_id: UUID | None) -> EmailAttempt | None:

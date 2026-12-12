@@ -1344,9 +1344,9 @@ Begin development now.
 
 ## Current state
 
-- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). Phase 6 provider and authentication checkpoint `5046085`. The current commit includes Phase 7 security and maintenance.
+- Branch `feature/email-service`. Prior checkpoints `c233839` (email APIs), `ef3f472` (templates), and `b769d2b` (queue and worker). Phase 6 provider and authentication checkpoint `5046085`. Phase 7 checkpoint `f302d63`. The current commit includes Phase 8 monitoring and performance.
 - Existing .venv uses Python 3.12.10. Use its explicit interpreter and executable tools.
-- Phase 7 security and maintenance are verified. Continue Phase 8 monitoring, readiness, timing, and measured concurrency, then Phase 9.
+- Phase 8 monitoring and measured concurrency are verified. Phase 9 dependency remediation, CI, documentation and remaining smoke checks are in progress.
 - The complete approved requirements above were restored from the original paste and saved as UTF-8.
 
 ## Local databases and actual verification
@@ -1366,7 +1366,7 @@ Begin development now.
 
 ## Resume
 
-1. Implement Phase 8 authenticated Prometheus metrics, structured timings, request IDs, database readiness, and automated 10/50/100 request load tests on the existing test database.
+1. Complete Phase 9 final verification. Finish installing patched dependency versions in the existing .venv, rerun the vulnerability audit and full regression with coverage, and finish README and smoke checks.
 2. Run the complete required PostgreSQL regression suite, Ruff, and mypy after the phase. Use the existing test database only. Do not start a separate PostgreSQL instance unless specifically approved.
 3. Finish Phase 8 monitoring and measured concurrency, then Phase 9 CI and documentation; complete the report required by Section 27. Update this handoff after meaningful subtasks and use Section 28.4 when a context handoff is required.
 
@@ -1377,3 +1377,11 @@ Begin development now.
 - The `app.jobs.email_maintenance` command supports dry runs, bounded batches, and advisory locking. It expires pending payloads, retires completed metadata after 90 days by default, cleans old provider/counter/heartbeat data, and re-encrypts pending payloads on demand. Active and unresolved delivery records are preserved. Environment comments and README document key rotation and maintenance.
 - Applied `0005_service_request_limits` to both approved databases. The revision creates `service_request_limits` and the email history cleanup index. A guarded dry run on development completed with no records selected and no cleanup applied.
 - `python -m pytest -q --require-postgres` passed **43 tests** against the existing `logsbee_email_test`. New tests cover rate-limit concurrency, body limits, cleanup dry run, retention, advisory locking, and encryption rotation. Ruff and mypy passed for 50 source files.
+
+## Phase 8 monitoring and benchmark checkpoint
+
+- Added database readiness, validated request IDs, structured operation timings, and authenticated Prometheus API/queue/attempt/circuit/worker metrics. Metric labels use bounded route/status/provider values and omit recipients and credentials.
+- Normal queue submission now inserts and notifies in a single SQL statement and queries the prior record only for a replay or invalid schedule. Notifications still take effect only after commit.
+- Required PostgreSQL regression passed **48 tests**. Ruff and mypy passed (52 source files). The performance tests used actual RSA credentials, in-process FastAPI HTTP transport, and the existing PostgreSQL server. No provider network was used.
+- Latest submission/status p95 milliseconds: 10 concurrent 1374.47/639.35; 50 concurrent 3341.56/3578.65; 100 concurrent 7147.51/4932.64. The baseline before combining insertion and notification was 779.98/365.15, 2103.85/1996.25, and 12415.38/3628.00, respectively. The local p95 target of 100 ms was not met. Both runs include the local database pool and rate-limit contention; the one-sample differences do not establish consistent improvement. The critical delivery test started the mock provider in 77.15 ms with normal work blocked.
+- The first local dependency audit found vulnerable cryptography, pip and pytest versions. Phase 9 changes to requirements, CI, async test configuration and environment examples are in the working tree, and installation of patched versions has started. Do not claim a clean security scan until the follow-up audit passes.

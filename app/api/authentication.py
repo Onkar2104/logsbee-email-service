@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.observability import STAGE_DURATION
 from app.core.settings import get_settings
 from app.database.session import get_database_session
 from app.models.service_client import ServiceClient, ServiceRequestLimit
@@ -54,7 +55,8 @@ async def authenticate_service(
         .join(ServicePublicKey, ServicePublicKey.service_client_id == ServiceClient.id)
         .where(ServicePublicKey.key_id == key_id)
     )
-    result = await database_session.execute(query)
+    with STAGE_DURATION.labels("service_lookup").time():
+        result = await database_session.execute(query)
     client_and_key = result.first()
     if client_and_key is None:
         raise HTTPException(status_code=401, detail="Service token key is not registered")

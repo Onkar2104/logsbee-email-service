@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8090, ge=1, le=65535)
     log_level: str = "INFO"
+    performance_timing_enabled: bool = False
     database_url: str = "postgresql+psycopg://127.0.0.1:5432/logsbee_email"
     email_provider: str = "smtp"
     email_provider_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
