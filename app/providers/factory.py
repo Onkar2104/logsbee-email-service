@@ -23,6 +23,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
             password=selected_settings.smtp_password,
             security=selected_settings.smtp_security,
             timeout_seconds=selected_settings.email_provider_timeout_seconds,
+            requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     if provider_name == "mailjet":
         if not selected_settings.mailjet_api_key or not selected_settings.mailjet_api_secret:
@@ -31,6 +32,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
             selected_settings.mailjet_api_key,
             selected_settings.mailjet_api_secret,
             timeout_seconds=selected_settings.email_provider_timeout_seconds,
+            requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     if provider_name == "brevo":
         if not selected_settings.brevo_api_key:
@@ -38,6 +40,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
         return BrevoProvider(
             selected_settings.brevo_api_key,
             timeout_seconds=selected_settings.email_provider_timeout_seconds,
+            requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     if provider_name == "resend":
         if not selected_settings.resend_api_key:
@@ -45,6 +48,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
         return ResendProvider(
             selected_settings.resend_api_key,
             timeout_seconds=selected_settings.email_provider_timeout_seconds,
+            requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     raise ValueError(f"Unsupported email provider: {provider_name}")
 

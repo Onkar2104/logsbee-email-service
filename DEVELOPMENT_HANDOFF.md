@@ -1346,54 +1346,50 @@ Begin development now.
 # Progress checkpoint
 
 ## Current state
-- Current phase: Phase 3 — Email providers (provider adapter foundation implemented; phase incomplete).
-- Current subtask: Add SMTP adapter coverage, provider payload/error cases, then complete the remaining Phase 3 provider requirements.
-- Git branch: `feature/email-service`, branched from clean `main`.
-- Recent commits: `351b1f1 Add email provider adapter foundation`; `04ce7b9 Add service client authentication foundation`; `202dcca Initialize email service application foundation`; initial `8d484d0`.
-- Working tree: clean after verified checkpoint commit `351b1f1`.
-- Python 3.12.10 virtual environment: `.venv`; use `.\.venv\Scripts\python.exe` explicitly.
-- Dependencies are installed in `.venv` from `requirements-dev.txt`.
-- PostgreSQL and provider servers are not running; no live integrations have been tested.
+- Current phase: Phase 3 — Email provider adapter core complete; live provider checks and cross-phase reliability work remain.
+- Exact next subtask: Phase 4 — durable PostgreSQL email queue and separate worker.
+- Git branch: `feature/email-service`, created from clean `main`.
+- Recent commits: `510eedd Record provider implementation checkpoint`; `351b1f1 Add email provider adapter foundation`; `04ce7b9 Add service client authentication foundation`; `202dcca Initialize email service application foundation`; initial `8d484d0`.
+- Working tree: Phase 3 validation and handoff updates are pending commit; `.venv` is ignored.
+- Python 3.12.10 virtual environment exists at `.venv`; explicitly use `.\.venv\Scripts\python.exe`.
+- Runtime and development dependencies installed in `.venv`.
+- PostgreSQL, Docker, SMTP and provider endpoints are not running/configured for live integration testing.
 
 ## Phase 1 — complete
-FastAPI app factory, settings, health/readiness endpoints, async SQLAlchemy/Alembic configuration, local optional PostgreSQL/Mailpit compose setup, README quick start, dependency and test configuration. Phase 1 verification: 2 tests passed; Ruff and mypy passed.
+FastAPI app factory, settings, `/health` and `/ready`, async SQLAlchemy/Alembic foundation, optional PostgreSQL/Mailpit compose, `.env.example`, Python tooling, README quick start. Original phase checks: 2 tests passed; Ruff and mypy passed.
 
-## Phase 2 — core implementation; remaining work
-Implemented service-client and rotatable public-key SQLAlchemy models; migration `0001_service_credentials`; RS256 validation for key ID, algorithm, signature, issuer, audience, subject, exp/iat/nbf, product, and authorized permissions; DB-backed bearer and permission dependencies; local registration and JWT generation scripts. Generated-key tests cover valid tokens, product rejection, inactive client, expiration, and lifetime boundaries. Remaining: public-key cache and rotation behavior tests, comprehensive typed API error schemas/OpenAPI response wiring, activation/revocation operational workflow, and live PostgreSQL migration test.
+## Phase 2 — core complete; live/database refinements pending
+Implemented client and public-key models, migration `0001_service_credentials`, RS256 verification of kid/algorithm/signature/issuer/audience/subject/exp/iat/nbf, product and permission checks, DB-backed auth dependencies, registration and short-lived JWT commands. Tests use generated RSA keys. Phase checks (including CLI additions): 9 tests passed; Ruff and mypy passed. Remaining: safe public-key caching/rotation behavior, comprehensive typed OpenAPI error responses, live PostgreSQL migration test, operational revocation/activation checks.
 
-## Phase 3 — core adapters implemented; remaining work
-- `EmailProvider` interface and normalized provider failure kinds (`permanent`, `retryable`, `ambiguous`).
-- Mailjet, Brevo, Resend HTTP adapters; async HTTPX client reuse, configured timeouts, API credential settings, request/response mapping.
-- SMTP adapter supports `none`, `starttls`, and `ssl`; uses `asyncio.to_thread`; mock provider avoids external delivery.
-- Provider factory uses `EMAIL_PROVIDER` and validates required selected-provider credentials.
-- HTTP timeout failures are explicitly ambiguous; status classes distinguish retryable and permanent responses.
-- Tests use generated inputs/HTTPX mock transports; they do not send real email.
-- Current verification after provider slice: pytest 15 passed with one upstream Starlette/httpx deprecation warning; Ruff passed; mypy passed (29 source files).
-- Remaining: SMTP mocked delivery tests, provider payload/auth assertions, SMTP connection handling validation, provider rate limiting/usage/health, circuit breaker and safe failover (later Phase 6), live provider tests.
+## Phase 3 — adapter core complete
+- Common provider API and failure types: permanent, retryable, ambiguous.
+- Mailjet, Brevo, Resend HTTP adapters with provider payloads, auth, response IDs, pooled HTTPX client reuse and configurable timeout.
+- SMTP adapter supports none/STARTTLS/SSL, uses a worker thread to avoid blocking async I/O, and classifies common SMTP errors.
+- Mock adapter and environment-based provider factory. Provider selection defaults to SMTP; selected provider API credentials are required and never hardcoded.
+- Configurable per-provider request pacing is applied by HTTP and SMTP providers.
+- Offline tests use HTTPX mock transports and a mocked SMTP send. They verify acceptance IDs, retryable 429, permanent 401, ambiguous timeout and default SMTP selection.
+- Latest checks: `.\.venv\Scripts\python.exe -m pytest -q` — 18 passed with one upstream Starlette/httpx deprecation warning; Ruff passed; mypy passed (30 source files).
+- Live provider/authentication tests are pending credentials and local SMTP/PostgreSQL availability.
 
-## Phases 4–9
-Not started. Durable email queue, worker, templates, email APIs, encryption/retention, metrics/performance, CI and complete README remain pending. Continue automatically through the approved requirements above.
+## Phase 4–9
+Not started. PostgreSQL queue/worker, templates, email submission/status/cancellation APIs, circuit breaker/failover, encryption and retention, provider usage/health monitoring, Prometheus metrics, performance/load tests, CI, and complete README remain pending. Continue through all approved requirements.
 
 ## Key files
-- App foundation: `app/main.py`, `app/core/settings.py`, `app/api/health.py`, `app/database/`.
-- Authentication: `app/models/`, `app/services/service_authentication.py`, `app/api/authentication.py`, `alembic/versions/0001_add_service_client_credentials.py`.
-- Local service credentials: `scripts/register_service_client.py`, `scripts/create_service_token.py`.
-- Providers: `app/providers/`.
+- App and DB: `app/main.py`, `app/core/settings.py`, `app/database/`, `alembic.ini`, `alembic/`.
+- Authentication: `app/models/`, `app/services/service_authentication.py`, `app/api/authentication.py`, `scripts/register_service_client.py`, `scripts/create_service_token.py`.
+- Providers: `app/providers/` including `base.py`, `mailjet.py`, `brevo.py`, `resend.py`, `smtp.py`, `mock.py`, `factory.py`, `rate_limit.py`.
 - Tests: `tests/test_health.py`, `tests/test_service_authentication.py`, `tests/test_email_providers.py`.
-- `.env.example` contains provider variable names with blank values; no credentials.
+- Setup: `.env.example`, `docker-compose.yml`, `requirements*.txt`, `pyproject.toml`, `README.md`.
 
-## Security and restrictions
-`.env`, local env files, `*.pem`, and `*.key` are ignored. No real secrets, tokens, or email content were added. No other LogsBee repository was changed. No deployment or merge occurred. Exactly-once delivery, retention, suppression, and queue-level encryption remain unimplemented.
+## Security and known limitations
+- `.env`, local env files, `*.pem`, and `*.key` are ignored. No real credentials/tokens or other LogsBee repositories were modified.
+- HTTP timeout outcomes are treated as ambiguous. Exactly-once delivery cannot be guaranteed with external providers; reconciliation is not implemented yet.
+- Queue payload encryption, retention, suppression, rate limits by client, circuit breaker, automatic safe failover, provider health/usage metrics are pending.
+- No deployment or merge occurred. Branch remains `feature/email-service`.
+- README is an initial quick start, not final documentation.
 
-## Known issues and blockers
-- No PostgreSQL/Docker availability check yet; database connectivity and migration application remain unverified.
-- README is currently a quick start and phased status, not final documentation.
-- One upstream Starlette warning says using httpx with `starlette.testclient` is deprecated; tests pass.
-- Live provider credentials are unavailable/not configured; no successful live-delivery claim is made.
-
-## Exact next task
-Add mocked SMTP and adapter request/response tests. Inspect provider payload correctness and error classification, fix any findings, rerun pytest/Ruff/mypy, and commit the verified provider checkpoint. Then finish provider health/rate controls as appropriate and continue to Phase 4 queue/worker implementation.
+## Exact next implementation task
+Implement Phase 4 schema/models/migration for durable email queue, idempotency, attempts, scheduling/expiration, priority and worker heartbeat. Add concurrency-safe `FOR UPDATE SKIP LOCKED` claiming, PostgreSQL LISTEN/NOTIFY with polling fallback, a separate configurable worker process, retries/leases/recovery/cancellation/dead letters. Keep DB transactions short and implement tests for concurrency and delivery state transitions. First check PostgreSQL/Docker availability; no existing databases may be changed. Run tests after the phase and update this file with actual results.
 
 ## Resume instructions
-Read all approved requirements above. Verify current Git branch/status/log and preserve uncommitted work. Use `.venv` explicitly. Continue from the exact task above and proceed through the remaining phases. If a new conversation is needed, use the verbatim continuation prompt in Section 28.4.
-
+Read all approved requirements above. Verify Git branch, status, recent commits, migration state and test results. Preserve work and use `.venv` explicitly. Continue from Phase 4 as stated above, then proceed through remaining phases. If starting another conversation, use the exact continuation prompt in Section 28.4.

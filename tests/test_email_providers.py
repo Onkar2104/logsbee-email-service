@@ -79,6 +79,54 @@ async def test_http_provider_marks_timeout_as_ambiguous(email_content: EmailCont
     assert raised_error.value.kind is ProviderFailureKind.AMBIGUOUS
 
 
+@pytest.mark.asyncio
+async def test_smtp_provider_sends_without_blocking_the_event_loop(
+    email_content: EmailContent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = SmtpProvider(
+        host="localhost",
+        port=1025,
+        username="",
+        password="",
+        security="none",
+        timeout_seconds=1,
+    )
+    sent: list[tuple[object, str]] = []
+
+    def record_message(message: object, sender_email: str) -> None:
+        sent.append((message, sender_email))
+
+    monkeypatch.setattr(provider, "_send_blocking", record_message)
+
+    result = await provider.send_email(email_content)
+
+    assert result.provider_name == "smtp"
+    assert sent[0][1] == "no-reply@example.test"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected_kind"),
+    [(429, ProviderFailureKind.RETRYABLE), (401, ProviderFailureKind.PERMANENT)],
+)
+async def test_http_provider_classifies_provider_rejections(
+    status_code: int,
+    expected_kind: ProviderFailureKind,
+    email_content: EmailContent,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(status_code, json={"error": "test"})
+    )
+    provider = ResendProvider("test-key", transport=transport)
+
+    with pytest.raises(EmailProviderError) as raised_error:
+        await provider.send_email(email_content)
+    await provider.close()
+
+    assert raised_error.value.kind is expected_kind
+
+
 def test_provider_factory_defaults_to_smtp() -> None:
     provider = create_email_provider()
 

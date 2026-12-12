@@ -9,6 +9,7 @@ from app.providers.base import (
     EmailProviderError,
     ProviderFailureKind,
 )
+from app.providers.rate_limit import ProviderRateLimiter
 
 
 class HttpEmailProvider(EmailProvider):
@@ -20,8 +21,10 @@ class HttpEmailProvider(EmailProvider):
         self,
         *,
         timeout_seconds: float = 10.0,
+        requests_per_second: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        self._rate_limiter = ProviderRateLimiter(requests_per_second)
         self._http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds), transport=transport
         )
@@ -35,6 +38,7 @@ class HttpEmailProvider(EmailProvider):
         payload: dict[str, object],
     ) -> EmailDeliveryResult:
         """Send a provider JSON request and normalize response failures."""
+        await self._rate_limiter.wait_for_permit()
         try:
             if auth is None:
                 response = await self._http_client.post(

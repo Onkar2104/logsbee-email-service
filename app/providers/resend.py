@@ -17,9 +17,14 @@ class ResendProvider(HttpEmailProvider):
         api_key: str,
         *,
         timeout_seconds: float = 10.0,
+        requests_per_second: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        super().__init__(timeout_seconds=timeout_seconds, transport=transport)
+        super().__init__(
+            timeout_seconds=timeout_seconds,
+            requests_per_second=requests_per_second,
+            transport=transport,
+        )
         self._api_key = api_key
 
     async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:

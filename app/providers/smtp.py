@@ -11,6 +11,7 @@ from app.providers.base import (
     EmailProviderError,
     ProviderFailureKind,
 )
+from app.providers.rate_limit import ProviderRateLimiter
 
 
 class SmtpProvider(EmailProvider):
@@ -27,6 +28,7 @@ class SmtpProvider(EmailProvider):
         password: str,
         security: str,
         timeout_seconds: float,
+        requests_per_second: float = 5.0,
     ) -> None:
         if security not in {"none", "starttls", "ssl"}:
             raise ValueError("SMTP_SECURITY must be none, starttls, or ssl")
@@ -36,6 +38,7 @@ class SmtpProvider(EmailProvider):
         self.password = password
         self.security = security
         self.timeout_seconds = timeout_seconds
+        self._rate_limiter = ProviderRateLimiter(requests_per_second)
 
     async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
         message = EmailMessage()
@@ -50,6 +53,7 @@ class SmtpProvider(EmailProvider):
             message.add_alternative(email_content.html_body, subtype="html")
 
         try:
+            await self._rate_limiter.wait_for_permit()
             await asyncio.to_thread(self._send_blocking, message, email_content.sender_email)
         except smtplib.SMTPAuthenticationError as error:
             raise EmailProviderError(

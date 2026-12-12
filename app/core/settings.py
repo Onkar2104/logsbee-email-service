@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://logsbee_email:change-me@localhost:5432/logsbee_email"
     email_provider: str = "smtp"
     email_provider_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
+    email_provider_rate_limit_per_second: float = Field(default=5.0, gt=0, le=1000.0)
     email_failover_enabled: bool = False
     email_failover_providers: list[str] = Field(
         default_factory=lambda: ["mailjet", "brevo", "resend"]
