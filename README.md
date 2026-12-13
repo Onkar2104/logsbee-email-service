@@ -132,6 +132,20 @@ and `RESEND_WEBHOOK_SECRET` for
 SMTP acceptance has no delivery callback here. Verify transport and delivery behavior with the
 provider before enabling production failover.
 
+#### Provider verification status
+
+| Provider | Live evidence | Local verification |
+| --- | --- | --- |
+| Gmail SMTP | SMTP accepted the authorized welcome email. The recipient confirmed inbox receipt. | SMTP connection reuse and failure classification tested. |
+| Mailjet | Accepted and reported `sent` for one authorized email. Inbox receipt and live callback remain pending. | Basic-authenticated callback, attempt reconciliation and replay rejection tested. |
+| Brevo | Deferred while the API key is unavailable. | Adapter and Bearer-authenticated delivery callback tested with fixtures. |
+| Resend | Deferred while the API key is unavailable. | Adapter, signed callback, tamper and expiry rejection, replay protection and suppression tested with fixtures. |
+
+Brevo and Resend become eligible as backups once their API keys are configured
+and failover is enabled. The primary provider remains selected through `EMAIL_PROVIDER`.
+Keep API keys and webhook secrets in an ignored environment profile or secret store.
+[Provider setup and final verification report](DEVELOPMENT_HANDOFF.md#final-implementation-and-verification-report)
+
 ### Service credential rotation
 
 Use `python -m scripts.manage_service_credentials add-key SERVICE KEY_ID PUBLIC_KEY_PEM`
@@ -210,21 +224,39 @@ outside a local sink.
 ## Verification and monitoring
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q --require-postgres --cov=app --cov-report=term
-.\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s
-.\.venv\Scripts\python.exe -m scripts.performance_benchmark --workloads single,burst --repeat 3
-.\.venv\Scripts\python.exe -m scripts.performance_benchmark --workloads sustained --temperatures warm --concurrency 50 --arrival-rate 25 --sustained-requests 120
+.\.venv\Scripts\python.exe -m pytest -q --require-postgres -m "not performance" --cov=app --cov-report=term
 .\.venv\Scripts\python.exe -m ruff format --check .
 .\.venv\Scripts\python.exe -m ruff check .
 .\.venv\Scripts\python.exe -m mypy app scripts main.py
 .\.venv\Scripts\python.exe -m pip_audit --local --progress-spinner off
 ```
 
+The GitHub Actions verification workflow runs formatting, lint, typing, migrations,
+the full PostgreSQL suite, and a runtime dependency audit on a pull request or manual
+dispatch. The workflow has been reviewed locally. Hosted execution remains pending.
+
 `--require-postgres` fails the suite if the test database is missing. `/health` reports process
 liveness. `/ready` checks PostgreSQL and the queue schema. A service token with `metrics:read`
 can scrape `/metrics`. Enable `PERFORMANCE_TIMING_ENABLED` for logging with request IDs and
 timing fields. The request IDs are also returned in the `X-Request-ID` response header.
 The measured load results and known bottlenecks are in the development handoff.
+
+### Performance baseline
+
+Further performance optimization is paused. The existing targets remain API submission
+and status p95 below 100 ms, durable queue insertion below 50 ms, idle worker activation
+below 100 ms, and provider acceptance typically within 1–3 seconds. The local burst
+baseline exceeded both API targets and the queue target under load. Controlled idle
+wake-up met its target, with slower results under congestion. Single-message Gmail
+and Mailjet acceptance took 4.236 s and 1.106 s respectively.
+
+Benchmark commands for an approved representative environment are retained below.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s
+.\.venv\Scripts\python.exe -m scripts.performance_benchmark --workloads single,burst --repeat 3
+.\.venv\Scripts\python.exe -m scripts.performance_benchmark --workloads sustained --temperatures warm --concurrency 50 --arrival-rate 25 --sustained-requests 120
+```
 
 The authenticated `/metrics` endpoint also exposes process-local SQLAlchemy pool size,
 checked-out, checked-in, overflow, checkout, checkin and timeout metrics. Database statement
