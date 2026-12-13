@@ -1366,9 +1366,9 @@ Begin development now.
 
 ## Resume
 
-1. Performance Optimization V1 implementation is active with user approval. Both P0 tasks are complete: bounded attribution/pool metrics and the isolated-schema Uvicorn/lock-wait benchmark are recorded below. Next, optimize per-service rate limiting while preserving the strict distributed cap.
-2. Verify live callback and suppression behavior with selected providers when credentials are available. Use the existing databases and established safety guards; do not start a separate PostgreSQL instance unless specifically approved.
-3. After optimization implementation, run the complete required PostgreSQL regression suite, Ruff, and mypy. Update this handoff at each performance checkpoint and use Section 28.4 when a context handoff is required.
+1. Use the latest Performance Optimization V1 entries at the end of this file for the exact next task. The earlier entries retain the implementation history and measured baselines.
+2. Start provider verification with the loopback SMTP smoke only after the performance disposition is approved. Live tests additionally require provider configuration and an explicitly authorized recipient.
+3. Verify remaining acceptance criteria on the existing approved databases. Update this file at each meaningful checkpoint and use Section 28.4 if a context handoff is required.
 
 ## Phase 7 security and retention checkpoint
 
@@ -1515,3 +1515,86 @@ Command: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performan
 - Reproduced a missed PostgreSQL notification between an empty worker claim and the subsequent wait. With a deterministic 3-second fallback and the real LISTEN connection synchronized, the baseline test measured **3,102.97 ms** from commit to mock-provider start. The worker now captures a wake event before each claim and atomically rotates and signals it on notification. Three matched retests measured **72.87 / 64.05 / 72.88 ms** post-commit. The existing normal-congestion test measured **202.24 / 59.03 / 97.61 ms** from submission start to mock-provider start, so the congestion target is still variable. Reserved critical capacity, fallback polls, queue durability, and provider transaction boundaries are preserved.
 - Evaluated a one-statement queue claim using an UPDATE and a locking CTE. It reduced the claim SQL count from two to one, but measured **78.54 / 78.18 / 87.76 ms** in the forced idle-wakeup test and **88.33 / 73.48 / 52.06 ms** under congestion. The idle result regressed in each matched run. The candidate was discarded. Existing claim SQL and indexes are retained.
 - Next: complete the clean repeated benchmark, then compare paced sustained workloads, smaller pool configurations, and client keepalive sensitivity. Profile checked-out but idle-in-transaction connections and measure one targeted authentication or transaction-lifetime candidate against the unchanged baseline. Live verification remains gated on the user's acceptance of performance limitations and separate authorization of a test recipient.
+
+### Repeated local Uvicorn baseline
+
+- Benchmark commit `c0436aa` and worker notification fix `c5210bf` were in place. The full baseline used `--workloads single,burst --temperatures warm,cold --concurrency 10,50,100 --repeat 3`. All **72 cases and 2,898 measured requests** succeeded with the expected 202 or 200. No 429 or transport error occurred. No other load benchmark ran concurrently. The local machine reported Windows 11, an Intel i5-12450H with 12 logical CPUs, Python 3.12.10, Uvicorn 0.56.0, SQLAlchemy 2.1.10, Psycopg 3.3.10, HTTPX 0.29.0, and PostgreSQL 17.12 with 100 maximum connections, fsync and synchronous commit enabled. The service cap was 300 requests per minute. Each bulk request held ten emails.
+- Each latency cell below shows median p50 / p95 / p99 in milliseconds across the three repeats. Throughput is the median count of successful requests per second, including burst drain time. Single-request percentiles are the same within a case because each contains one measured request.
+
+  | Workload | Temperature | Concurrency | Send p50 / p95 / p99 | Status p50 / p95 / p99 | Bulk p50 / p95 / p99 | Send / status / bulk req/s |
+  | --- | --- | ---: | --- | --- | --- | --- |
+  | Single | Warm | 1 | 69.9 / 69.9 / 69.9 | 62.2 / 62.2 / 62.2 | 99.4 / 99.4 / 99.4 | 14.3 / 16.0 / 10.0 |
+  | Single | Cold | 1 | 207.7 / 207.7 / 207.7 | 166.7 / 166.7 / 166.7 | 197.1 / 197.1 / 197.1 | 4.8 / 6.0 / 5.1 |
+  | Burst | Warm | 10 | 499.2 / 564.7 / 564.7 | 520.5 / 596.3 / 596.3 | 651.8 / 776.7 / 776.7 | 17.7 / 16.8 / 12.9 |
+  | Burst | Warm | 50 | 2,107.6 / 2,529.9 / 2,540.5 | 1,843.2 / 2,063.7 / 2,074.5 | 2,625.2 / 3,193.1 / 3,209.7 | 19.7 / 24.1 / 15.6 |
+  | Burst | Warm | 100 | 3,298.9 / 4,149.6 / 4,204.4 | 2,881.1 / 4,041.2 / 4,131.8 | 4,098.8 / 5,580.3 / 5,665.6 | 23.7 / 24.1 / 17.6 |
+  | Burst | Cold | 10 | 915.7 / 958.1 / 958.1 | 582.8 / 609.0 / 609.0 | 917.1 / 940.2 / 940.2 | 10.4 / 16.4 / 10.6 |
+  | Burst | Cold | 50 | 2,451.1 / 2,840.2 / 2,852.8 | 1,934.3 / 2,149.5 / 2,158.6 | 3,409.7 / 4,042.1 / 4,092.3 | 17.5 / 23.2 / 12.2 |
+  | Burst | Cold | 100 | 4,715.8 / 5,790.8 / 5,883.9 | 3,090.9 / 3,722.5 / 3,770.0 | 4,449.8 / 6,281.6 / 6,329.4 | 17.0 / 26.4 / 15.8 |
+
+- The durable queue insertion stage includes preparation, database work and commit. All six single-send cases were at or below 50 ms. Warm burst results at or below 50 ms were **16/30, 16/150, 27/300** for individual sends at 10/50/100, and **2/30, 3/150, 5/300** for bulk. The queue insertion target is not consistently met.
+- The nine warm cases at concurrency 10 peaked at 8–9 connections without queue-slot waits. The nine cases at each of 50 and 100 all hit 30 connections and opened 29 physical connections while measured. At 50, queue-slot wait p95 across the nine cases was **508–1,434 ms**, transaction lifetime p95 **622–1,267 ms**, connect p95 **594–962 ms**, and commit p95 **80–130 ms**. At 100, the corresponding ranges were **981–2,864 ms**, **824–1,829 ms**, **732–1,194 ms**, and **90–223 ms**. Checkout holding time tracked transaction lifetime closely. Pool acquisition additionally includes creation or pre-ping. The commit numbers include network and client scheduling, and do not isolate disk fsync.
+- PostgreSQL saw up to 30 idle-in-transaction benchmark backends at 100, with only five concurrently active in any warm sample at that concurrency. `ClientRead` dominated the sampled waits, with occasional WAL, object-lock and data-file events. No shared limiter-row lock wait was sampled in the warm matrix. At concurrency 100 warm send, the authentication lookup stage accumulated 117.1 seconds across 100 requests in repeat 1, including acquisition. Limit admission accumulated 54.3 seconds, including local coordination, 0.94 seconds of reservation SQL, and 1.43 seconds in the reservation commit stages. Token verification accumulated 0.128 seconds. Event-loop lag p95 across the warm 100-request cases ranged from 43 to 120 ms. These observations support testing shorter transaction holding and lower connect churn.
+- One API process can open 30 connections. A separate worker has its own SQLAlchemy pool and an additional dedicated LISTEN connection. Worker claim, recovery, heartbeat, attempt and lease renewal may overlap. A standalone maintenance job also creates an engine and can retain an advisory-lock connection while processing work. Count all processes and reserved PostgreSQL slots against the server's 100-connection setting before making deployment sizing decisions. No runtime pool or PostgreSQL settings were modified.
+
+### Paced traffic and pool sizing
+
+- Warm paced cases used `--workloads sustained --temperatures warm --concurrency 50 --arrival-rate 25 --sustained-requests 120 --repeat 2`. The arrival window was 4.76 seconds plus drain, and each case fit the service cap. All 720 requests succeeded. The result format is p50 / p95 / p99 in milliseconds, followed by successful requests per second, repeats 1 and 2:
+
+  | Operation | Repeat 1 | Repeat 2 |
+  | --- | --- | --- |
+  | Send | 1,135.2 / 1,949.2 / 2,067.7; 23.9 | 62.4 / 139.0 / 262.5; 24.9 |
+  | Status | 46.0 / 69.2 / 137.9; 25.0 | 38.2 / 63.8 / 73.9; 25.0 |
+  | Bulk | 2,018.8 / 2,951.8 / 3,636.7; 16.9 | 2,543.5 / 3,241.6 / 3,708.0; 16.6 |
+
+- The alternative driver configuration used `--workloads burst --temperatures warm --concurrency 100 --pool-size 10 --max-overflow 0 --repeat 2`, with the same HTTP case parameters as the warm 100-request baseline. All 600 requests succeeded. Each case opened nine new physical connections compared with 29 on the 10+20 pool.
+
+  | Operation | 10+20 p95 across three repeats (ms) | 10+0 p50 / p95 / p99 (ms), repeat 1 / 2 | 10+0 req/s, repeat 1 / 2 |
+  | --- | --- | --- | --- |
+  | Send | 4,035–5,458 | 3,369 / 4,445 / 4,474; 2,599 / 3,526 / 3,588 | 22.3 / 27.8 |
+  | Status | 3,212–4,266 | 1,871 / 3,326 / 3,426; 1,847 / 3,121 / 3,226 | 29.1 / 30.9 |
+  | Bulk | 5,540–6,698 | 3,720 / 5,277 / 5,322; 3,672 / 5,448 / 5,489 | 18.8 / 18.2 |
+
+- The 10+0 pool improved status throughput and slightly improved bulk p95 in both runs, but bulk queue-slot wait p95 remained about 2.83 seconds, and the send p95 ranges overlapped. A narrower pool was not carried into runtime configuration on this local, single-process evidence.
+- Repeated the six paced cases with `--no-keepalive`. All 720 requests succeeded. With reuse disabled, send p95 was **1,732.5 / 584.1 ms**, status **249.0 / 104.2 ms**, and bulk **3,921.7 / 2,367.9 ms**. Comparison to the matching keepalive cases did not reproduce the historical `ReadError` with either connection policy. The historical run did not capture transport phases or keepalive state, so the cause remains unconfirmed. The revised harness records that context and treats transport failures separately from HTTP 429.
+
+### Authentication transaction experiment
+
+- Tested releasing the already-read credential transaction before waiting for a process-local limiter lease. The candidate still queried PostgreSQL for every credential and used the same durable shared counter. The eight selected JWT rotation/revocation, rate limit, idempotency, bulk, and notification tests passed. The candidate ran with `--workloads burst --temperatures warm --concurrency 10,100 --repeat 3`, using the same case parameters as the corresponding baseline cases. All 18 cases and 990 requests succeeded.
+
+  | Concurrency | Operation | Before median p95 (ms) | Candidate median p95 (ms) | Candidate median p50 / p99 (ms) | Candidate median req/s |
+  | ---: | --- | ---: | ---: | ---: | ---: |
+  | 10 | Send | 564.7 | 644.1 | 557.8 / 644.1 | 15.5 |
+  | 10 | Status | 596.3 | 518.8 | 429.8 / 518.8 | 19.3 |
+  | 10 | Bulk | 776.7 | 930.6 | 822.3 / 930.6 | 10.7 |
+  | 100 | Send | 4,149.6 | 4,547.8 | 3,746.2 / 4,602.6 | 21.7 |
+  | 100 | Status | 4,041.2 | 3,496.3 | 2,978.9 / 3,527.6 | 28.3 |
+  | 100 | Bulk | 5,580.3 | 5,699.9 | 4,174.0 / 5,752.9 | 17.3 |
+
+- At concurrency 100, the candidate lowered median case queue-slot wait p95 from 1,808 to 915 ms for send and from 2,847 to 1,090 ms for bulk. Extra rollbacks and reacquisitions offset that gain, and both submission routes regressed at both tested concurrency levels. The candidate was reverted. The existing immediate revocation and service activation checks, strict distributed cap, product checks, and JWT validation remain in the application.
+
+### Remaining acceptance and provider tests
+
+- The V1 changes improve measurement accuracy and correct a missed worker wake-up. The local burst and bulk API targets and the queue insertion target remain unmet under load. A matching 25 requests/second paced status workload met its p95 target in both keepalive repeats. Worker start met 100 ms after commit in the repeated forced notification test, with variation still present in the broader congestion test. Provider acceptance and confirmed delivery were outside the benchmark.
+- The evidence does not establish that the API targets are impossible on other hardware. No pool or architecture change is proposed as an established fix. Obtain approval before broadening the target environment or changing the architecture. Use the same rate-safe benchmark on an agreed representative runtime to distinguish local Windows scheduling and client connection costs from architecture limits.
+- The pre-existing loopback SMTP test is recorded under Phase 9. A fresh smoke follows approval to proceed on the documented performance baseline. The local development provider currently points to a loopback SMTP host. No external SMTP login, Mailjet pair, Brevo key, Resend key, or associated webhook credentials are configured in the selected local settings.
+- For the authorized loopback smoke, use the README Local SMTP smoke test with the loopback sink, restricted recipient allowlist, and synthetic content. Verify transport acceptance and the stored `accepted` status. SMTP acceptance does not confirm inbox delivery.
+- For live delivery after separate explicit recipient authorization, configure only the selected provider in the existing ignored environment or secret store. Gmail SMTP needs a permitted sender/account, the SMTP login and password or app password, and verified TLS. Mailjet uses `MAILJET_API_KEY`, `MAILJET_API_SECRET` and the webhook Basic authentication pair. Brevo uses `BREVO_API_KEY` and `BREVO_WEBHOOK_TOKEN`. Resend uses `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET`. The HTTPS provider tests still need verified sender configuration and an authorized callback endpoint.
+- For each selected live provider, verify API or SMTP acceptance independently from actual delivery, authenticated webhook ingestion where supported, replay and delivery reconciliation, usage accounting, and scoped suppression. Verify failover only after a confirmed transient rejection and confirm there is no second delivery after an ambiguous result. These behaviors have automated coverage, but live evidence is pending. Never commit or paste real credentials.
+
+### Verification of the committed implementation
+
+- Feature branch `feature/email-service`. The implementation commits for this checkpoint are `c0436aa` (rate-safe HTTP benchmark and pool probes), `c5210bf` (worker notification race fix and regression test), and `4c94553` (rate-limit test stabilization, environment comments, and Ruff formatting). This checkpoint is the local record of the remaining approval and manual work. No changes were pushed, deployed, or merged.
+- The first final regression run had one pre-existing rate-limit test fail after its counter lookup crossed a UTC minute boundary. Both direct limiter tests now give every request and the subsequent counter query a single shared timestamp. The production limiter is unchanged. Five targeted rate-limit and worker tests passed on retest.
+- Final `python -m pytest -q --require-postgres --cov=app --cov-report=term` passed **59 tests** with **81%** application coverage. This includes security, OpenAPI, concurrent queue, worker, retention, authorization, and provider adapter tests. The separate `python -m pytest -q --require-postgres -m performance -s` passed **4 tests** with 55 deselected. The upstream Starlette/httpx TestClient deprecation warning remains.
+- The dedicated in-process tests measured send/status p95 of **1,009.04/679.09 ms**, **2,479.67/1,653.55 ms**, and **4,897.49/2,435.95 ms** at 10, 50 and 100 concurrent requests. The critical mock-provider start with normal congestion was **131.35 ms** measured from submission start. The benchmark tables above contain the separate real-Uvicorn results.
+- Ruff formatting and lint passed. Application and script mypy passed for **56 source files**. The Python 3.12 environment satisfied the documented development requirements in an offline pip dry run. `pip check` found no broken requirements. `pip_audit --local` completed against PyPI and found no known vulnerabilities.
+- Both existing local databases authenticated at `0005_service_request_limits`. `alembic check` found no model drift in either. A current read-only `EXPLAIN` in the test database used the unique key ID and client primary key for auth, the product history index for the owned status lookup on this local dataset, and the priority claim index for queue claims. The local plans do not justify a new index. No generated benchmark schemas remained.
+- The README API and worker entry points ran as separate processes with an isolated test schema and mock provider. The API returned HTTP 200 from `/ready`, and the worker recorded its heartbeat. The commands to start each process and the exact loopback SMTP instructions are in the README. Environment examples were checked for descriptive comments and consistent keys with the selected local profiles. Real environment files and the virtual environment remain ignored. No environment variables, tables, migrations or public endpoints were added.
+- The existing hosted workflow could not be verified through the authorized GitHub connector, which returned HTTP 404. Hosted execution and the fresh loopback and live provider checks remain pending. This local verification did not send any external email.
+
+### Resume from this checkpoint
+
+1. Obtain the user's decision on proceeding with provider verification on the measured local baseline or running the same benchmark on an approved representative environment before evaluating architectural changes.
+2. After approval of the performance disposition, run the README loopback SMTP smoke. Obtain private provider configuration and an explicitly authorized test recipient before any live delivery. Complete the per-provider acceptance, delivery, webhook, reconciliation, failover, metering, and suppression checks above.
+3. Record live results and accessible hosted CI in this file. Use the Section 27 inventory under Phase 9 together with this checkpoint to finish the implementation report. Use the exact Section 28.4 prompt if a new development conversation is needed.
