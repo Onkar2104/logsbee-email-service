@@ -1,1 +1,276 @@
-# logsbee-email-service
+<div align="center">
+
+# LogsBee Email Service
+
+**One email service. Multiple products. Reliable delivery.**
+
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
+
+A standalone email API with an encrypted PostgreSQL queue and an independent delivery worker.
+
+[Installation](#installation) · [How it works](#how-it-works) · [First email](#send-your-first-email) · [API](#api-reference) · [Testing](#testing)
+
+</div>
+
+## Features
+
+| Delivery | Security & reliability |
+| --- | --- |
+| Single, bulk and scheduled emails | RS256 service authentication |
+| 22 product-specific templates | AES-256-GCM payload encryption |
+| Priority-based background processing | Idempotency and rate limiting |
+| SMTP, Mailjet, Brevo and Resend | Retries, failover and delivery tracking |
+
+## Installation
+
+**Requirements:** Python 3.12, PostgreSQL 14+ and optionally Docker for Mailpit.
+
+### 1. Set up Python
+
+Open a terminal in the repository root. Ensure Python 3.12 is selected.
+
+**Windows — PowerShell**
+
+```powershell
+python -m venv .venv                     # Create an isolated Python environment
+.\.venv\Scripts\Activate.ps1             # Activate the environment
+python -m pip install -r requirements-dev.txt  # Install project and testing dependencies
+if (-not (Test-Path .env)) { Copy-Item .env.example .env } # Create local configuration if missing
+```
+
+**Linux**
+
+```bash
+python3.12 -m venv .venv                  # Create the Python environment
+source .venv/bin/activate                # Activate the environment
+python -m pip install -r requirements-dev.txt  # Install dependencies
+test -e .env || cp .env.example .env      # Create local configuration if missing
+```
+
+Activate `.venv` in every new terminal before running Python commands.
+
+### 2. Configure the database
+
+Create or reuse these local PostgreSQL databases using DBeaver, pgAdmin or your preferred database tool.
+
+| Database | Purpose |
+| --- | --- |
+| `logsbee_email` | Development and manual testing |
+| `logsbee_email_test` | Isolated automated testing |
+
+Use existing database credentials with permission to create tables and indexes. The test account also needs permission to create temporary schemas.
+
+In the root `.env`, configure:
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://<user>:<password>@127.0.0.1:5432/logsbee_email
+```
+
+Copy `env/.env.test.example` to `env/.env.test` if missing, then configure `TEST_DATABASE_URL` using the same URL format and the `logsbee_email_test` database name. URL-encode reserved characters in passwords.
+
+### 3. Configure encryption and email delivery
+
+For a **new installation only**, generate a 32-byte encryption key:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32) + '=')"
+```
+
+Save the output as `EMAIL_ENCRYPTION_KEY` in `.env`. Never overwrite an existing key without rotation.
+
+Choose your provider using `EMAIL_PROVIDER` and configure its credentials as described in [Email providers](#email-providers). For safe local testing, use the Mailpit configuration in [First email](#send-your-first-email) before starting the worker.
+
+> [!IMPORTANT]
+> Never commit real environment files, API keys or private signing keys. Process variables override the selected environment profile, which overrides the root `.env`. Development is the default profile.
+
+### 4. Apply database migrations
+
+```bash
+python -m scripts.local_database development upgrade  # Validate and migrate the development database
+python -m scripts.local_database test upgrade         # Validate and migrate the test database
+```
+
+### 5. Start the service
+
+Open two terminals with the virtual environment activated.
+
+**Terminal 1 — API**
+
+```bash
+python -m uvicorn main:app --host 127.0.0.1 --port 8090 --loop app.core.event_loop:create_event_loop
+```
+
+Starts the HTTP API on port **8090** and accepts email requests.
+
+**Terminal 2 — Worker**
+
+```bash
+python -m app.workers.email_worker
+```
+
+Starts the background process that sends queued emails. Both processes must use the same database and encryption key ring.
+
+| Open in browser | Purpose |
+| --- | --- |
+| [Swagger UI](http://127.0.0.1:8090/docs) | Explore and test endpoints |
+| [Health](http://127.0.0.1:8090/health) | Check API liveness |
+| [Readiness](http://127.0.0.1:8090/ready) | Check database and queue schema |
+
+## How it works
+
+The calling application decides **what to send and when**. The email service validates, stores and delivers the request independently.
+
+```mermaid
+flowchart TD
+    A[LogsBee / DocsBee] --> B[Email API]
+    B --> C[(PostgreSQL queue)]
+    C --> D[Email worker]
+    D --> E[Email provider]
+    E --> F[Recipient inbox]
+```
+
+### Email delivery workflow
+
+1. **Request:** The calling service submits a recipient, template and unique idempotency key.
+2. **Validate:** The API verifies authentication, permissions and request data.
+3. **Queue:** The rendered email is encrypted and committed to PostgreSQL. The API returns HTTP `202`.
+4. **Deliver:** The worker claims eligible emails by priority and schedule, then calls the provider.
+5. **Track:** The service records acceptance, retries confirmed temporary failures and reconciles trusted delivery callbacks.
+6. **Clean up:** Sensitive payloads are removed when appropriate; non-sensitive history is retained for 90 days by default.
+
+```mermaid
+flowchart TD
+    A[Queued] --> B[Processing]
+    B --> C[Accepted]
+    B --> D[Retrying]
+    D --> B
+    B --> E[Failed or unknown]
+    C --> F[Delivery confirmed by callback]
+```
+
+> HTTP 202 confirms durable queuing, not delivery. Provider acceptance is not proof of inbox receipt. Uncertain outcomes are not blindly retried; exactly-once external delivery cannot be guaranteed.
+
+## Send your first email
+
+### 1. Use a safe local inbox
+
+```bash
+docker compose up -d mailpit  # Start a local SMTP sink without sending real email
+```
+
+Set these development values and restart the API and worker if already running:
+
+```dotenv
+EMAIL_PROVIDER=smtp
+EMAIL_FAILOVER_ENABLED=false
+EMAIL_ALLOWED_RECIPIENT_DOMAINS=example.com
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_SECURITY=none
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_FROM_EMAIL=no-reply@example.test
+```
+
+Unencrypted SMTP without authentication is for the local sink only.
+
+### 2. Create a service token
+
+Run once in PowerShell to register a local client and store its private key outside the repository:
+
+```powershell
+$localKey = Join-Path $env:LOCALAPPDATA 'LogsBee\EmailService\local-client.pem'
+python -m scripts.register_service_client --service-name local-client --issuer local-client --product logsbee --permission email:send --permission email:read --private-key-path $localKey
+```
+
+Generate a short-lived RS256 token using the key ID returned by registration:
+
+```powershell
+$serviceToken = python -m scripts.create_service_token --private-key-path $localKey --key-id '<registered-key-id>' --issuer local-client --subject local-client --product logsbee --permission email:send --permission email:read
+```
+
+### 3. Test through Swagger
+
+Open [Swagger UI](http://127.0.0.1:8090/docs), authorize using the generated token and execute `POST /api/v1/emails/send` with:
+
+```json
+{
+  "recipient": "mailbox@example.com",
+  "template_name": "welcome",
+  "idempotency_key": "local-welcome-001"
+}
+```
+
+Expect HTTP `202` and an email ID. Use `GET /api/v1/emails/{email_id}` to check the status, then open [Mailpit](http://127.0.0.1:8025) to view the email. The SMTP status should become `accepted`.
+
+Use a new idempotency key for a new message; reuse it when retrying the same request. Generate a fresh token when it expires.
+
+## Email providers
+
+| Provider | Required credentials | Live verification |
+| --- | --- | --- |
+| Gmail SMTP (`smtp`) | `SMTP_USERNAME`, `SMTP_PASSWORD` | Inbox confirmed |
+| Mailjet (`mailjet`) | `MAILJET_API_KEY`, `MAILJET_API_SECRET` | Inbox confirmed |
+| Brevo (`brevo`) | `BREVO_API_KEY` | Deferred |
+| Resend (`resend`) | `RESEND_API_KEY` | Deferred |
+
+Set `SMTP_FROM_EMAIL` and `SMTP_FROM_NAME` for the authorized sender. For Gmail, use `smtp.gmail.com`, port `587`, `SMTP_SECURITY=starttls` and an app password without spaces. SMTP authentication requires TLS.
+
+Optional failover is controlled by `EMAIL_FAILOVER_ENABLED` and `EMAIL_FAILOVER_PROVIDERS`. Missing optional provider credentials are skipped. Failover is limited to safe, confirmed retryable failures and shares the retry budget.
+
+## API reference
+
+| Method | Endpoint (prefix `/api/v1`) | Purpose |
+| --- | --- | --- |
+| POST | `/emails/send` | Queue one email |
+| POST | `/emails/bulk` | Queue multiple emails |
+| GET | `/emails` | Paginated history |
+| GET | `/emails/{email_id}` | Check status |
+| GET | `/templates` | List product templates |
+| POST | `/templates/preview` | Preview a template |
+| GET | `/providers/status` | Provider availability |
+| GET | `/providers/usage` | Provider usage |
+| POST | `/webhooks/{provider}` | Authenticated callbacks |
+
+See Swagger for full schemas, permissions, retry and cancellation operations. The authenticated `/metrics` endpoint exposes Prometheus metrics.
+
+## Testing
+
+Run against the dedicated local test database. Automated tests use mock delivery with failover disabled.
+
+```bash
+python -m pytest -q --require-postgres -m "not performance" --cov=app --cov-report=term
+```
+
+Runs regression tests with coverage and requires PostgreSQL integration testing.
+
+```bash
+python -m ruff check .                    # Check code quality
+python -m ruff format --check .           # Verify formatting
+python -m mypy app scripts main.py        # Check Python types
+python -m pip_audit --local --progress-spinner off  # Audit installed dependencies
+```
+
+**Latest reported verification:** 72 non-performance tests passed, 84% coverage, hosted CI passed and no known dependency vulnerabilities found.
+
+## Maintenance
+
+```bash
+python -m app.jobs.email_maintenance cleanup  # Preview expiry and retention cleanup
+python -m app.jobs.email_maintenance rotate   # Preview encryption key rotation
+```
+
+Both commands are dry runs by default. Applying changes requires `EMAIL_MAINTENANCE_ENABLED=true` and `--apply`. Keep `EMAIL_INDEX_KEY` stable during rotation. Configure the new key in `EMAIL_ENCRYPTION_ROTATION_KEYS` and select its ID with `EMAIL_ENCRYPTION_ACTIVE_KEY_ID` in both API and worker. Retain old keys until no payload needs them.
+
+## Production readiness
+
+Local development and hosted CI are verified. Production deployment and product integration remain pending.
+
+- Configure production database, keys, sender domain, SPF, DKIM and DMARC.
+- Deploy API and worker separately; schedule maintenance and configure monitoring.
+- Verify live HTTPS webhooks and revisit unmet concurrent-load performance targets.
+- Brevo and Resend live tests remain deferred; their adapters have local test coverage.
+
+---
+
+<div align="center">LogsBee Email Service · Built for LogsBee products</div>
