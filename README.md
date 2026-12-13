@@ -208,7 +208,9 @@ outside a local sink.
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q --require-postgres --cov=app --cov-report=term
 .\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performance -s
-.\.venv\Scripts\python.exe -m scripts.performance_benchmark --repeat 3 --concurrency 10,50,100
+.\.venv\Scripts\python.exe -m scripts.performance_benchmark --workloads single,burst --repeat 3
+.\.venv\Scripts\python.exe -m scripts.performance_benchmark --workloads sustained --temperatures warm --concurrency 50 --arrival-rate 25 --sustained-requests 120
+.\.venv\Scripts\python.exe -m ruff format --check .
 .\.venv\Scripts\python.exe -m ruff check .
 .\.venv\Scripts\python.exe -m mypy app scripts main.py
 .\.venv\Scripts\python.exe -m pip_audit --local --progress-spinner off
@@ -234,16 +236,30 @@ process can use them, so the sum reserved across processes cannot exceed the con
 An unused lease after a process restart can conservatively reduce remaining capacity until the
 current UTC minute ends; this favors a strict cap over accidentally allowing extra requests.
 
-`scripts.performance_benchmark` starts a loopback-only Uvicorn process using the application
-engine and configured pool. It creates a uniquely named schema inside the guarded local
-`logsbee_email_test` database, migrates that schema, generates synthetic credentials and email
-requests, samples aggregate PostgreSQL lock waits, and drops only that generated schema when the
-run ends. It reports per-request p50/p95/p99, throughput, response codes, pool peak/timeout
-metrics, and bounded operation timings. The default repeats three times at 10, 50 and 100
-concurrent requests. It does not contact an email provider. Do not run this command against a
-development or production database; it refuses any target other than local `logsbee_email_test`.
-The benchmark also submits concurrent `/bulk` requests (10 emails per request by default) and
-reports their response p95 and response codes. Set `--bulk-size` to compare another batch size.
+`scripts.performance_benchmark` runs independent `/send`, status and `/bulk` workloads through
+loopback Uvicorn with the application pool. It migrates a generated schema in the approved local
+`logsbee_email_test` database and drops that schema at the end. Each case uses a fresh process
+and synthetic service identity, and the measured requests plus warmup must fit the configured
+per-service minute allowance. The separate PostgreSQL tests exercise rate-limit enforcement.
+The benchmark runs without a worker or external provider.
+
+A single case measures one request. A burst releases all requests together. A sustained case
+paces requests at the requested arrival rate and includes time spent waiting for a client slot.
+Cold cases start with an already-ready API and measure its first authenticated workload.
+Warm cases first complete one untimed request for the same operation. The default runs cold
+and warm single requests and bursts at 10, 50 and 100 concurrent requests, three times each.
+Use `--operations`, `--temperatures`, and `--bulk-size` to narrow the comparison.
+
+The JSON lines report successful p50, p95 and p99, successful-request throughput, all HTTP
+outcomes and the last client transport phase for any error. A case with an unexpected outcome
+is invalid and causes a nonzero exit. `--no-keepalive` can isolate client connection reuse.
+Database probes report actual pool queue wait separately from connection establishment, total
+acquisition, connection hold, transaction lifetime and commit. PostgreSQL samples are limited
+to the case's backends and retain aggregate wait event counts. Package versions, platform and
+selected PostgreSQL settings accompany every run.
+Use both `--pool-size` and `--max-overflow` to compare a smaller or differently split pool
+in benchmark processes only. The options cap the combined capacity at the application's
+30-connection maximum.
 Bulk persistence prepares and encrypts each item independently, inserts new items in one
 multi-row PostgreSQL statement, resolves idempotent replays in a batch lookup, and commits the
 request once. A 10-item batch still returns 202 only after the transaction commits; provider
