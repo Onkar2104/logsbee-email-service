@@ -40,6 +40,7 @@ jobs:
           .venv/bin/python -m pip install -r requirements-dev.txt
       - name: Check code and migrations
         run: |
+          .venv/bin/python -m ruff format --check .
           .venv/bin/python -m ruff check .
           .venv/bin/python -m mypy app scripts main.py
           .venv/bin/python -m scripts.local_database test upgrade

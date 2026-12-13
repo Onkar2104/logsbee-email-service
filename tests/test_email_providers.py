@@ -143,15 +143,17 @@ def test_provider_factory_defaults_to_smtp() -> None:
 
 
 @pytest.mark.parametrize(
-    ("brevo_key", "expected"),
+    ("brevo_key", "resend_key", "expected"),
     [
-        ("", ("smtp", "mailjet")),
-        ("   ", ("smtp", "mailjet")),
-        ("fixture-brevo-key", ("smtp", "brevo", "mailjet")),
+        ("", "", ("smtp", "mailjet")),
+        ("   ", "   ", ("smtp", "mailjet")),
+        ("fixture-brevo-key", "", ("smtp", "brevo", "mailjet")),
+        ("", "fixture-resend-key", ("smtp", "mailjet", "resend")),
+        ("fixture-brevo-key", "fixture-resend-key", ("smtp", "brevo", "mailjet", "resend")),
     ],
 )
 async def test_optional_api_backups_require_credentials(
-    brevo_key: str, expected: tuple[str, ...]
+    brevo_key: str, resend_key: str, expected: tuple[str, ...]
 ) -> None:
     settings = Settings(
         _env_file=None,
@@ -161,7 +163,7 @@ async def test_optional_api_backups_require_credentials(
         mailjet_api_key="fixture-mailjet-key",
         mailjet_api_secret="fixture-mailjet-secret",
         brevo_api_key=brevo_key,
-        resend_api_key="",
+        resend_api_key=resend_key,
     )
 
     assert configured_provider_names(settings) == expected

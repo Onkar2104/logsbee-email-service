@@ -39,6 +39,7 @@ from app.jobs.email_maintenance import MAINTENANCE_LOCK, EmailMaintenance
 from app.main import create_app
 from app.models import (
     EmailAttempt,
+    ProviderEvent,
     QueuedEmail,
     ServiceClient,
     ServicePublicKey,
@@ -436,6 +437,87 @@ async def test_provider_circuit_allows_only_one_probe(queue: EmailQueue) -> None
     assert await health.reserve("mock") is not None
 
 
+@pytest.mark.parametrize(
+    ("provider", "expected_status"),
+    [("mailjet", EmailStatus.ACCEPTED), ("brevo", EmailStatus.DELIVERED)],
+)
+async def test_authenticated_webhook_reconciles_ambiguous_provider_attempt(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    expected_status: EmailStatus,
+) -> None:
+    encryption_key = secrets.token_urlsafe(32) + "="
+    queue.encryption = PayloadEncryption(encryption_key)
+    settings = get_settings().model_copy(
+        update={
+            "email_encryption_key": encryption_key,
+            "mailjet_webhook_username": "fixture-mailjet-user",
+            "mailjet_webhook_password": "fixture-mailjet-password",
+            "brevo_webhook_token": "fixture-brevo-token",
+            "brevo_api_key": "",
+        }
+    )
+    monkeypatch.setattr(provider_webhooks, "get_settings", lambda: settings)
+
+    async def database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[get_database_session] = database_session
+    email_id = await submit(queue, submission)
+    claim = await queue.claim()
+    assert claim is not None
+    work = await queue.begin_attempt(claim, provider)
+    assert work is not None
+    await queue.finish(claim, ProviderFailureKind.AMBIGUOUS, attempt_id=work.attempt_id)
+
+    now = int(datetime.now(UTC).timestamp())
+    payload: dict[str, object] = {"email": submission.content.recipients[0]}
+    if provider == "mailjet":
+        credentials = base64.b64encode(b"fixture-mailjet-user:fixture-mailjet-password").decode()
+        authorization = f"Basic {credentials}"
+        message_id_field = "MessageID"
+        message_id: int | str = 123456789012345678
+        payload.update(event="sent", time=now, CustomID=str(work.attempt_id))
+    else:
+        authorization = "Bearer fixture-brevo-token"
+        message_id_field = "message-id"
+        message_id = "<fixture-brevo-message@example.test>"
+        payload.update(event="delivered", ts_event=now, tags=[f"logsbee-{work.attempt_id}"])
+    payload[message_id_field] = message_id
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = f"/api/v1/webhooks/{provider}"
+        unauthorized = await client.post(path, json=payload)
+        assert unauthorized.status_code == 401
+        headers = {"Authorization": authorization}
+        first = await client.post(path, json=payload, headers=headers)
+        assert first.status_code == 200 and first.json()["data"]["applied_events"] == 1
+        replay = await client.post(path, json=payload, headers=headers)
+        assert replay.status_code == 200 and replay.json()["data"]["applied_events"] == 0
+        conflict = await client.post(
+            path, json={**payload, message_id_field: "conflicting-id"}, headers=headers
+        )
+        assert conflict.status_code == 200 and conflict.json()["data"]["applied_events"] == 0
+
+    async with queue.sessions() as session:
+        email = await session.get_one(QueuedEmail, email_id)
+        attempt = await session.get_one(EmailAttempt, work.attempt_id)
+        events = list(
+            await session.scalars(
+                select(ProviderEvent).where(ProviderEvent.attempt_id == work.attempt_id)
+            )
+        )
+        assert email.status == expected_status and email.attempt_count == 1
+        assert email.payload is None
+        assert attempt.outcome == expected_status
+        assert attempt.provider_message_id == str(message_id).strip("<>")
+        assert len(events) == 1
+
+
 async def test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recipient(
     queue: EmailQueue,
     submission: EmailSubmission,
@@ -488,6 +570,15 @@ async def test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recip
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         url = "/api/v1/webhooks/resend"
         assert (await client.post(url, content=body + b" ", headers=headers)).status_code == 401
+        stale_timestamp = str(int(now.timestamp()) - 301)
+        stale_signed = f"evt_test.{stale_timestamp}.".encode() + body
+        stale_signature = base64.b64encode(hmac.digest(key, stale_signed, "sha256")).decode()
+        stale_headers = {
+            **headers,
+            "svix-timestamp": stale_timestamp,
+            "svix-signature": f"v1,{stale_signature}",
+        }
+        assert (await client.post(url, content=body, headers=stale_headers)).status_code == 401
         first = await client.post(url, content=body, headers=headers)
         assert first.status_code == 200 and first.json()["data"]["applied_events"] == 1
         replay = await client.post(url, content=body, headers=headers)
