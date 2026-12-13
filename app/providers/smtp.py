@@ -6,6 +6,7 @@ import ssl
 from email.message import EmailMessage
 from threading import Lock
 
+from app.core.observability import log_event
 from app.providers.base import (
     EmailContent,
     EmailDeliveryResult,
@@ -61,10 +62,6 @@ class SmtpProvider(EmailProvider):
             await self._rate_limiter.wait_for_permit()
             email_content.ensure_delivery_window()
             await asyncio.to_thread(self._send_blocking, message, email_content)
-        except smtplib.SMTPAuthenticationError as error:
-            raise EmailProviderError(
-                "SMTP authentication failed", ProviderFailureKind.PERMANENT
-            ) from error
         except smtplib.SMTPRecipientsRefused as error:
             raise EmailProviderError(
                 "SMTP rejected recipients", ProviderFailureKind.PERMANENT
@@ -108,33 +105,52 @@ class SmtpProvider(EmailProvider):
             except (smtplib.SMTPException, OSError):
                 pass
             idle.close()
-        try:
-            return self._connect()
-        except (ConnectionError, TimeoutError, smtplib.SMTPServerDisconnected) as error:
-            raise EmailProviderError(
-                "SMTP server could not be reached", ProviderFailureKind.RETRYABLE
-            ) from error
+        return self._connect()
 
     def _connect(self) -> smtplib.SMTP:
-        connection: smtplib.SMTP
-        if self.security == "ssl":
-            connection = smtplib.SMTP_SSL(
-                self.host,
-                self.port,
-                timeout=self.timeout_seconds,
-                context=ssl.create_default_context(),
-            )
-        else:
-            connection = smtplib.SMTP(self.host, self.port, timeout=self.timeout_seconds)
+        connection: smtplib.SMTP | None = None
+        stage = "connect"
         try:
+            if self.security == "ssl":
+                connection = smtplib.SMTP_SSL(
+                    self.host,
+                    self.port,
+                    timeout=self.timeout_seconds,
+                    context=ssl.create_default_context(),
+                )
+            else:
+                connection = smtplib.SMTP(self.host, self.port, timeout=self.timeout_seconds)
             if self.security == "starttls":
+                stage = "starttls"
                 connection.starttls(context=ssl.create_default_context())
             if self.username:
+                stage = "greeting"
+                connection.ehlo_or_helo_if_needed()
+                stage = "authentication"
                 connection.login(self.username, self.password)
-        except BaseException:
-            connection.close()
+        except BaseException as error:
+            if connection is not None:
+                connection.close()
+            if isinstance(error, (OSError, UnicodeEncodeError)):
+                raise self._setup_failure(stage, error) from None
             raise
         return connection
+
+    @staticmethod
+    def _setup_failure(stage: str, error: OSError | UnicodeEncodeError) -> EmailProviderError:
+        """Classify a failure before SMTP message submission can begin."""
+        details: dict[str, str | int] = {"stage": stage, "error_type": type(error).__name__}
+        kind = ProviderFailureKind.RETRYABLE
+        if isinstance(error, smtplib.SMTPResponseException):
+            details["smtp_code"] = error.smtp_code
+            if not 400 <= error.smtp_code < 500:
+                kind = ProviderFailureKind.PERMANENT
+        elif isinstance(
+            error, (ssl.SSLCertVerificationError, smtplib.SMTPNotSupportedError, UnicodeEncodeError)
+        ):
+            kind = ProviderFailureKind.PERMANENT
+        log_event("smtp_setup_failed", failure_kind=kind.value, **details)
+        return EmailProviderError(f"SMTP setup failed during {stage}", kind)
 
     async def close(self) -> None:
         with self._pool_lock:

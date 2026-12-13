@@ -1,6 +1,9 @@
 """Offline tests for provider interfaces and HTTP response handling."""
 
+import json
+import logging
 import smtplib
+import ssl
 from unittest.mock import Mock
 
 import httpx
@@ -133,6 +136,85 @@ def test_provider_factory_defaults_to_smtp() -> None:
     provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
 
     assert isinstance(provider, SmtpProvider)
+
+
+@pytest.mark.parametrize(
+    ("method", "error", "stage", "expected_kind", "smtp_code"),
+    [
+        (
+            "login",
+            smtplib.SMTPServerDisconnected("private-server-detail"),
+            "authentication",
+            ProviderFailureKind.RETRYABLE,
+            None,
+        ),
+        (
+            "login",
+            smtplib.SMTPAuthenticationError(454, b"private-server-detail"),
+            "authentication",
+            ProviderFailureKind.RETRYABLE,
+            454,
+        ),
+        (
+            "login",
+            smtplib.SMTPAuthenticationError(535, b"private-server-detail"),
+            "authentication",
+            ProviderFailureKind.PERMANENT,
+            535,
+        ),
+        (
+            "starttls",
+            ssl.SSLCertVerificationError("private-server-detail"),
+            "starttls",
+            ProviderFailureKind.PERMANENT,
+            None,
+        ),
+    ],
+)
+async def test_smtp_reports_setup_failure_without_exposing_credentials(
+    email_content: EmailContent,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    error: OSError,
+    stage: str,
+    expected_kind: ProviderFailureKind,
+    smtp_code: int | None,
+) -> None:
+    connection = Mock(spec=smtplib.SMTP)
+    getattr(connection, method).side_effect = error
+    monkeypatch.setattr(smtplib, "SMTP", Mock(return_value=connection))
+    provider = SmtpProvider(
+        host="smtp.example.test",
+        port=587,
+        username="private-login",
+        password="private-password",
+        security="starttls",
+        timeout_seconds=1,
+    )
+
+    with caplog.at_level(logging.INFO, logger="logsbee_email"):
+        with pytest.raises(EmailProviderError) as raised_error:
+            await provider.send_email(email_content)
+
+    assert raised_error.value.kind is expected_kind
+    assert raised_error.value.__cause__ is None
+    connection.send_message.assert_not_called()
+    connection.close.assert_called_once()
+    tls_context = connection.starttls.call_args.kwargs["context"]
+    assert tls_context.check_hostname and tls_context.verify_mode == ssl.CERT_REQUIRED
+    if stage == "starttls":
+        connection.login.assert_not_called()
+    [event] = [
+        json.loads(record.message) for record in caplog.records if record.name == "logsbee_email"
+    ]
+    assert event["event"] == "smtp_setup_failed"
+    assert event["stage"] == stage
+    assert event["failure_kind"] == expected_kind
+    assert event["error_type"] == type(error).__name__
+    assert event.get("smtp_code") == smtp_code
+    for private_value in ("private-server-detail", "private-login", "private-password"):
+        assert private_value not in caplog.text
 
 
 async def test_smtp_reuses_a_healthy_connection_without_resending_after_disconnect(
