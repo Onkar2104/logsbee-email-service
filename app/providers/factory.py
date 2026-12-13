@@ -9,6 +9,16 @@ from app.providers.resend import ResendProvider
 from app.providers.smtp import SmtpProvider
 
 
+def _has_api_credentials(settings: Settings, provider_name: str) -> bool:
+    if provider_name == "mailjet":
+        return bool(settings.mailjet_api_key.strip() and settings.mailjet_api_secret.strip())
+    if provider_name == "brevo":
+        return bool(settings.brevo_api_key.strip())
+    if provider_name == "resend":
+        return bool(settings.resend_api_key.strip())
+    return True
+
+
 def create_email_provider(settings: Settings | None = None) -> EmailProvider:
     """Build the single configured provider without exposing credentials."""
     selected_settings = settings or get_settings()
@@ -26,7 +36,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
             requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     if provider_name == "mailjet":
-        if not selected_settings.mailjet_api_key or not selected_settings.mailjet_api_secret:
+        if not _has_api_credentials(selected_settings, provider_name):
             raise ValueError("MAILJET_API_KEY and MAILJET_API_SECRET are required")
         return MailjetProvider(
             selected_settings.mailjet_api_key,
@@ -35,7 +45,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
             requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     if provider_name == "brevo":
-        if not selected_settings.brevo_api_key:
+        if not _has_api_credentials(selected_settings, provider_name):
             raise ValueError("BREVO_API_KEY is required")
         return BrevoProvider(
             selected_settings.brevo_api_key,
@@ -43,7 +53,7 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
             requests_per_second=selected_settings.email_provider_rate_limit_per_second,
         )
     if provider_name == "resend":
-        if not selected_settings.resend_api_key:
+        if not _has_api_credentials(selected_settings, provider_name):
             raise ValueError("RESEND_API_KEY is required")
         return ResendProvider(
             selected_settings.resend_api_key,
@@ -54,12 +64,15 @@ def create_email_provider(settings: Settings | None = None) -> EmailProvider:
 
 
 def configured_provider_names(settings: Settings) -> tuple[str, ...]:
-    backups = settings.email_failover_providers if settings.email_failover_enabled else []
-    if settings.email_provider == "mock":
-        return ("mock",)
-    return tuple(
-        dict.fromkeys([settings.email_provider, *(name for name in backups if name != "mock")])
+    primary = settings.email_provider
+    if not settings.email_failover_enabled or primary == "mock":
+        return (primary,)
+    backups = (
+        name
+        for name in settings.email_failover_providers
+        if name != "mock" and _has_api_credentials(settings, name)
     )
+    return tuple(dict.fromkeys((primary, *backups)))
 
 
 def create_email_providers(settings: Settings) -> tuple[EmailProvider, ...]:

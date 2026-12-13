@@ -112,8 +112,10 @@ The worker records provider acceptance separately from confirmed delivery.
 
 ### Provider delivery
 
-Set `EMAIL_FAILOVER_ENABLED=true` and list configured fallback providers in
-`EMAIL_FAILOVER_PROVIDERS` in order of preference. The circuit breaker uses
+Set `EMAIL_FAILOVER_ENABLED=true` and list fallback providers in
+`EMAIL_FAILOVER_PROVIDERS` in order of preference. The worker and provider status
+endpoint omit optional HTTP backups whose API credentials are missing. The primary
+provider still requires its own credentials. The circuit breaker uses
 `EMAIL_PROVIDER_FAILURE_THRESHOLD` and `EMAIL_PROVIDER_COOLDOWN_SECONDS`.
 Failover consumes the same attempt budget as a retry. A timeout or unknown
 provider response ends in `delivery_unknown` until a trusted event confirms it.

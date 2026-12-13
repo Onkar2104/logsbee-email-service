@@ -12,7 +12,11 @@ import pytest
 from app.core.settings import Settings
 from app.providers.base import EmailContent, EmailProviderError, ProviderFailureKind
 from app.providers.brevo import BrevoProvider
-from app.providers.factory import create_email_provider
+from app.providers.factory import (
+    configured_provider_names,
+    create_email_provider,
+    create_email_providers,
+)
 from app.providers.mailjet import MailjetProvider
 from app.providers.mock import MockEmailProvider
 from app.providers.resend import ResendProvider
@@ -136,6 +140,44 @@ def test_provider_factory_defaults_to_smtp() -> None:
     provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
 
     assert isinstance(provider, SmtpProvider)
+
+
+@pytest.mark.parametrize(
+    ("brevo_key", "expected"),
+    [
+        ("", ("smtp", "mailjet")),
+        ("   ", ("smtp", "mailjet")),
+        ("fixture-brevo-key", ("smtp", "brevo", "mailjet")),
+    ],
+)
+async def test_optional_api_backups_require_credentials(
+    brevo_key: str, expected: tuple[str, ...]
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        email_provider="smtp",
+        email_failover_enabled=True,
+        email_failover_providers=["brevo", "mailjet", "resend", "brevo", "mock", "smtp"],
+        mailjet_api_key="fixture-mailjet-key",
+        mailjet_api_secret="fixture-mailjet-secret",
+        brevo_api_key=brevo_key,
+        resend_api_key="",
+    )
+
+    assert configured_provider_names(settings) == expected
+    providers = create_email_providers(settings)
+    try:
+        assert tuple(provider.provider_name for provider in providers) == expected
+    finally:
+        for provider in providers:
+            await provider.close()
+
+
+def test_primary_brevo_still_requires_its_key() -> None:
+    settings = Settings(_env_file=None, email_provider="brevo", brevo_api_key="")
+
+    with pytest.raises(ValueError, match="BREVO_API_KEY is required"):
+        create_email_providers(settings)
 
 
 @pytest.mark.parametrize(
