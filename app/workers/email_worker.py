@@ -41,7 +41,6 @@ class EmailWorker:
     ) -> None:
         self.settings = settings
         self.queue = queue
-        self.provider = provider
         self.providers = (provider, *fallback_providers)
         self.health = ProviderHealth(
             queue.sessions,

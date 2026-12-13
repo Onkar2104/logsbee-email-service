@@ -35,6 +35,8 @@ class SmtpProvider(EmailProvider):
     ) -> None:
         if security not in {"none", "starttls", "ssl"}:
             raise ValueError("SMTP_SECURITY must be none, starttls, or ssl")
+        if username and security == "none":
+            raise ValueError("SMTP authentication requires STARTTLS or SSL")
         self.host = host
         self.port = port
         self.username = username
@@ -63,9 +65,13 @@ class SmtpProvider(EmailProvider):
             email_content.ensure_delivery_window()
             await asyncio.to_thread(self._send_blocking, message, email_content)
         except smtplib.SMTPRecipientsRefused as error:
-            raise EmailProviderError(
-                "SMTP rejected recipients", ProviderFailureKind.PERMANENT
-            ) from error
+            failure_kind = (
+                ProviderFailureKind.RETRYABLE
+                if error.recipients
+                and all(400 <= reply[0] < 500 for reply in error.recipients.values())
+                else ProviderFailureKind.PERMANENT
+            )
+            raise EmailProviderError("SMTP rejected recipients", failure_kind) from None
         except smtplib.SMTPResponseException as error:
             failure_kind = (
                 ProviderFailureKind.RETRYABLE

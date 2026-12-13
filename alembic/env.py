@@ -42,6 +42,7 @@ async def run_async_migrations() -> None:
     """Create the async connection and invoke the synchronous migration runner."""
     connectable = create_async_engine(
         get_settings().database_url,
+        hide_parameters=True,
         poolclass=pool.NullPool,
     )
     try:

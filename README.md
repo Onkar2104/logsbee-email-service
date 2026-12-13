@@ -37,16 +37,24 @@ python -c "import sys; print(sys.executable)"
 python -m pip --version
 python -m pip install --upgrade pip
 python -m pip install -r requirements-dev.txt
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 The selected interpreter must be Python 3.12 and its path must be under `.venv`. Never put real credentials in `.env.example` or commit `.env`.
 
-On Linux, use `python3.12 -m venv .venv`, `source .venv/bin/activate`,
-`python -c "import sys; print(sys.executable)"`, and `python -m pip --version`.
-Then run `python -m pip install --upgrade pip`, `python -m pip install -r requirements-dev.txt`,
-and `cp .env.example .env`. Replace the PowerShell interpreter path in the remaining examples
-with `.venv/bin/python`.
+On Linux, run the following from the repository root. Use `.venv/bin/python` in
+place of `.\.venv\Scripts\python.exe` in the remaining commands.
+
+```bash
+python3.12 --version
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -c 'import sys; print(sys.executable)'
+python -m pip --version
+python -m pip install --upgrade pip
+python -m pip install -r requirements-dev.txt
+test -e .env || cp .env.example .env
+```
 
 ## Local PostgreSQL
 
@@ -55,6 +63,23 @@ Use two separate database roles when possible. Grant the development role access
 role needs permission to create tables and indexes. The test role also needs permission to
 create a temporary test schema in its database.
 
+If these databases are missing, run the following in `psql` as the local
+PostgreSQL administrator. `\password` prompts for each password interactively.
+Reuse the existing roles and databases where already configured.
+
+```sql
+CREATE ROLE logsbee_email LOGIN;
+\password logsbee_email
+CREATE DATABASE logsbee_email OWNER logsbee_email;
+CREATE ROLE logsbee_email_test LOGIN;
+\password logsbee_email_test
+CREATE DATABASE logsbee_email_test OWNER logsbee_email_test;
+```
+
+For optional Compose PostgreSQL, set `LOGSBEE_LOCAL_POSTGRES_PASSWORD` privately
+in the root `.env` or shell before `docker compose up -d postgres`. Use an
+existing local PostgreSQL instance if port 5432 is already in use.
+
 - Set `DATABASE_URL` in the ignored root `.env` or `env/.env.development`. Use
   `postgresql+psycopg://<role>:<password>@127.0.0.1:5432/logsbee_email`.
 - Copy `env/.env.test.example` to the ignored `env/.env.test` and set `TEST_DATABASE_URL`
@@ -62,12 +87,18 @@ create a temporary test schema in its database.
 - Percent-encode reserved characters in the credentials, for example `@` as `%40`, `#`
   as `%23`, and `%` as `%25`. Edit the files locally to keep URLs out of shell history.
 
-For the API and worker, process environment variables override the selected `env/.env.*` file,
-which overrides the root `.env`. Set the process variable `APP_ENVIRONMENT=production` to
-select `env/.env.production`. In test mode the app uses `TEST_DATABASE_URL` only, from the
-process environment or `env/.env.test`. The ignored `env/.env` is also accepted as a fallback
-for an existing local test setup. The local database command requires the corresponding
-URL explicitly and verifies the target reported by PostgreSQL before applying a migration.
+Set `APP_ENVIRONMENT` in the process environment to choose the runtime profile.
+The default is `development`. Process variables take precedence over
+`env/.env.development` or `env/.env.production`, then the root `.env`, then
+application defaults. API, worker and Alembic use that precedence. Development
+maintenance also verifies the configured loopback database before running.
+To use an optional profile override, copy its `.example` file only if the
+ignored destination is missing. Keep credentials in ignored files or a secret store.
+
+Test mode forces the mock provider and disables failover. `TEST_DATABASE_URL`
+is read from the process environment, `env/.env.test`, or the legacy ignored
+`env/.env`, in that order. The local database command requires the corresponding
+URL and verifies the database name before applying migrations.
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.local_database development check
@@ -76,6 +107,13 @@ URL explicitly and verifies the target reported by PostgreSQL before applying a 
 .\.venv\Scripts\python.exe -m scripts.local_database test upgrade
 .\.venv\Scripts\python.exe -m pytest -m postgres --require-postgres -q
 ```
+
+For an authorized production rollout, set `$env:APP_ENVIRONMENT = 'production'`
+in PowerShell or `export APP_ENVIRONMENT=production` on Linux. Supply the verified
+TLS PostgreSQL URL, encryption keys, provider credentials and authorized sender
+before starting any service process. Use `python -m alembic upgrade head` with the
+deployment migration role, then `python -m alembic check` to check the schema.
+Schedule production maintenance independently with the same profile and a scoped role.
 
 ## Start the API
 
@@ -87,9 +125,10 @@ Open Swagger at `http://127.0.0.1:8090/docs`. Liveness is at `/health`; readines
 
 ## Start the worker
 
-Generate a 32-byte key with Python and paste the result directly into
-`EMAIL_ENCRYPTION_KEY` in your ignored development environment file. Keep the key
-available while any queued emails encrypted with it remain.
+If the local queue has no encryption key, generate a 32-byte key with Python and
+paste the result into `EMAIL_ENCRYPTION_KEY` in your ignored development file.
+The API and worker use the same key ring. Keep previous keys available while any
+queued emails encrypted with those keys remain.
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32) + '=')"
@@ -106,9 +145,34 @@ control the corresponding routes. Use the local registration and token
 commands under `scripts/` to create a development credential.
 
 For `POST /api/v1/emails/send`, submit a template name, a recipient, and an
-idempotency key unique to the caller and product. Bulk submission takes a list
+opaque idempotency key unique to the caller and product. Keep secrets and personal
+data out of the key. Bulk submission takes a list
 of the same objects under `emails`. HTTP 202 confirms a durable queue record.
 The worker records provider acceptance separately from confirmed delivery.
+
+```json
+{
+  "success": true,
+  "code": "EMAIL_QUEUED",
+  "message": "Email queued successfully.",
+  "data": {
+    "email_id": "550e8400-e29b-41d4-a716-446655440000",
+    "status": "queued",
+    "priority": "normal",
+    "attempt_count": 0,
+    "created_at": "2026-12-13T00:00:00Z",
+    "scheduled_at": null
+  }
+}
+```
+
+Use `GET /api/v1/emails/{email_id}` to read status and `GET /api/v1/emails` to
+page through the caller's history with `limit` and `cursor`. Pending emails can
+be cancelled, and an eligible retry can be moved forward while its encrypted
+payload is available. Use the signed token for the intended product. The
+`GET /api/v1/templates` and `POST /api/v1/templates/preview` routes expose each
+product's versioned catalog. Set the `LOGSBEE_BRAND_*` or `DOCSBEE_BRAND_*`
+settings to use an approved name, color and HTTPS logo URL.
 
 ### Provider delivery
 
@@ -119,6 +183,9 @@ provider still requires its own credentials. The circuit breaker uses
 `EMAIL_PROVIDER_FAILURE_THRESHOLD` and `EMAIL_PROVIDER_COOLDOWN_SECONDS`.
 Failover consumes the same attempt budget as a retry. A timeout or unknown
 provider response ends in `delivery_unknown` until a trusted event confirms it.
+Idempotency prevents duplicate queue requests within a caller and product. An
+external provider may accept an email before its reply is lost, so end-to-end
+exactly-once delivery cannot be guaranteed.
 The `provider:read` permission grants access to `/api/v1/providers/status`
 and `/api/v1/providers/usage`. Usage is scoped to the signed product and client.
 
@@ -137,7 +204,7 @@ provider before enabling production failover.
 | Provider | Live evidence | Local verification |
 | --- | --- | --- |
 | Gmail SMTP | SMTP accepted the authorized welcome email. The recipient confirmed inbox receipt. | SMTP connection reuse and failure classification tested. |
-| Mailjet | Accepted and reported `sent` for one authorized email. Inbox receipt and live callback remain pending. | Basic-authenticated callback, attempt reconciliation and replay rejection tested. |
+| Mailjet | Accepted and reported `sent` for one authorized email. The recipient confirmed inbox receipt. Live callback verification is deferred. | Basic-authenticated callback, attempt reconciliation and replay rejection tested. |
 | Brevo | Deferred while the API key is unavailable. | Adapter and Bearer-authenticated delivery callback tested with fixtures. |
 | Resend | Deferred while the API key is unavailable. | Adapter, signed callback, tamper and expiry rejection, replay protection and suppression tested with fixtures. |
 
@@ -172,6 +239,8 @@ add `--apply` to write one batch. Repeat rotation after workers finish their in-
 until no previous ciphertext remains. Cleanup expires queued payloads and removes completed
 metadata after the configured retention period, 90 days by default. A database advisory lock
 prevents simultaneous runs. Schedule cleanup independently of the email worker.
+Choose the cadence in your scheduler. Each invocation processes one bounded
+batch. Unresolved `delivery_unknown` rows remain available for reconciliation.
 
 The handoff records verification and the remaining work.
 [Development handoff](DEVELOPMENT_HANDOFF.md)
@@ -195,12 +264,13 @@ SMTP_FROM_EMAIL=no-reply@example.test
 ```
 
 Start the API and worker in separate shells. Register a service in development
-and save its private key in a protected local directory. The registration command
+and save its private key outside the repository. The registration command
 prints only the key ID and the file location.
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.register_service_client --service-name local-client --issuer local-client --product logsbee --permission email:send --permission email:read --private-key-path .\local-client.pem
-$serviceToken = .\.venv\Scripts\python.exe -m scripts.create_service_token --private-key-path .\local-client.pem --key-id '<registered-key-id>' --issuer local-client --subject local-client --product logsbee --permission email:send --permission email:read
+$localKey = Join-Path $env:LOCALAPPDATA 'LogsBee\EmailService\local-client.pem'
+.\.venv\Scripts\python.exe -m scripts.register_service_client --service-name local-client --issuer local-client --product logsbee --permission email:send --permission email:read --private-key-path $localKey
+$serviceToken = .\.venv\Scripts\python.exe -m scripts.create_service_token --private-key-path $localKey --key-id '<registered-key-id>' --issuer local-client --subject local-client --product logsbee --permission email:send --permission email:read
 $body = @{
     recipient = 'mailbox@example.com'
     idempotency_key = 'mailpit-smoke-001'
@@ -214,7 +284,9 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8090/api/v1/emails/$emailId" -Headers @
 Open Mailpit at `http://127.0.0.1:8025`. The recorded SMTP status is `accepted` after
 the server accepts the message. Use a new idempotency key for a new message.
 For a real SMTP account, use the provider's host, port, verified TLS, and actual sender,
-with a development recipient allowlist. The handoff includes the exact local settings
+with a development recipient allowlist. Gmail SMTP uses `smtp.gmail.com` on port `587`
+with `SMTP_SECURITY=starttls` and an app password when the account permits it. Save the
+app password without the display spaces. The handoff includes the exact local settings
 for [Gmail setup and the first live test](DEVELOPMENT_HANDOFF.md#gmail-setup-and-first-live-test).
 Google documents the [SMTP settings](https://support.google.com/mail/answer/7104828)
 and [app-password requirements](https://support.google.com/mail/answer/185833).
@@ -232,8 +304,9 @@ outside a local sink.
 ```
 
 The GitHub Actions verification workflow runs formatting, lint, typing, migrations,
-the full PostgreSQL suite, and a runtime dependency audit on a pull request or manual
-dispatch. The workflow has been reviewed locally. Hosted execution remains pending.
+schema drift checks, the non-performance PostgreSQL suite with coverage, and an
+installed dependency audit. Use a pull request to verify the feature branch. Hosted
+execution remains pending. [Branch publication and Actions verification](DEVELOPMENT_HANDOFF.md#publication-and-hosted-verification)
 
 `--require-postgres` fails the suite if the test database is missing. `/health` reports process
 liveness. `/ready` checks PostgreSQL and the queue schema. A service token with `metrics:read`

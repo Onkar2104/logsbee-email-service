@@ -164,8 +164,13 @@ async def main() -> None:
     settings = get_settings()
     if arguments.apply and not settings.email_maintenance_enabled:
         parser.exit(1, "Set EMAIL_MAINTENANCE_ENABLED to apply maintenance changes.\n")
-    url = load_local_database_url("development")
-    assert url is not None
+    if settings.app_environment == "test":
+        parser.exit(1, "Run maintenance in development or production.\n")
+    url = settings.database_url
+    if settings.app_environment == "development":
+        local_url = load_local_database_url("development")
+        assert local_url is not None
+        url = local_url.render_as_string(hide_password=False)
     engine = create_async_engine(url, hide_parameters=True, connect_args={"connect_timeout": 5})
     session_factory = async_sessionmaker(engine)
     try:

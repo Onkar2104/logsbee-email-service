@@ -114,6 +114,40 @@ async def test_smtp_provider_sends_without_blocking_the_event_loop(
     assert sent[0][1].sender_email == "no-reply@example.test"
 
 
+def test_smtp_requires_tls_for_authentication() -> None:
+    with pytest.raises(ValueError, match="SMTP authentication requires STARTTLS or SSL"):
+        SmtpProvider(
+            host="localhost",
+            port=1025,
+            username="test-user",
+            password="test-password",
+            security="none",
+            timeout_seconds=1,
+        )
+
+
+@pytest.mark.parametrize(
+    ("reply_code", "expected_kind"),
+    [(450, ProviderFailureKind.RETRYABLE), (550, ProviderFailureKind.PERMANENT)],
+)
+async def test_smtp_classifies_recipient_rejections(
+    reply_code: int,
+    expected_kind: ProviderFailureKind,
+    email_content: EmailContent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
+
+    def reject_recipient(message: object, content: EmailContent) -> None:
+        raise smtplib.SMTPRecipientsRefused({content.recipients[0]: (reply_code, b"test reply")})
+
+    monkeypatch.setattr(provider, "_send_blocking", reject_recipient)
+    with pytest.raises(EmailProviderError) as raised_error:
+        await provider.send_email(email_content)
+
+    assert raised_error.value.kind is expected_kind
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status_code", "expected_kind"),

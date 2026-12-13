@@ -144,4 +144,4 @@ def get_settings() -> Settings:
         )
     if environment not in {"development", "production"}:
         raise ValueError("APP_ENVIRONMENT must be development, test, or production")
-    return Settings(_env_file=(".env", f"env/.env.{environment}"))
+    return Settings(_env_file=(".env", f"env/.env.{environment}"), app_environment=environment)
