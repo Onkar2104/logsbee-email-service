@@ -173,7 +173,10 @@ async def main() -> None:
             if await session.scalar(text("SELECT current_database()")) != "logsbee_email":
                 parser.exit(1, "Maintenance command requires the logsbee_email database.\n")
         job = EmailMaintenance(session_factory, settings)
-        result = await job.run_batch(dry_run=not arguments.apply, task=arguments.task)
+        try:
+            result = await job.run_batch(dry_run=not arguments.apply, task=arguments.task)
+        except ValueError as error:
+            parser.exit(1, f"Email maintenance could not complete. {error}.\n")
         logger.info(
             "maintenance_batch task=%s dry_run=%s result=%s",
             arguments.task,
