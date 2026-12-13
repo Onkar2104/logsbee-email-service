@@ -305,8 +305,8 @@ outside a local sink.
 
 The GitHub Actions verification workflow runs formatting, lint, typing, migrations,
 schema drift checks, the non-performance PostgreSQL suite with coverage, and an
-installed dependency audit. Use a pull request to verify the feature branch. Hosted
-execution remains pending. [Branch publication and Actions verification](DEVELOPMENT_HANDOFF.md#publication-and-hosted-verification)
+installed dependency audit. Hosted verification passed for the feature branch in
+draft pull request #1. [Branch publication and Actions verification](DEVELOPMENT_HANDOFF.md#publication-and-hosted-verification)
 
 `--require-postgres` fails the suite if the test database is missing. `/health` reports process
 liveness. `/ready` checks PostgreSQL and the queue schema. A service token with `metrics:read`

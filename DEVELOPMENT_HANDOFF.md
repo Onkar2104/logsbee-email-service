@@ -1861,7 +1861,7 @@ All live webhooks are **deferred** until an approved public HTTPS endpoint and m
 
 ### GitHub Actions
 
-The workflow uses `pull_request` and `workflow_dispatch`, read-only contents permission, pinned checkout and setup actions, Python 3.12 and an isolated PostgreSQL 17 service. It checks formatting, lint, types, migrations and schema drift, runs the required PostgreSQL regression with coverage and audits the installed dependencies. Performance benchmarks are excluded from this run. A read-only remote query found `main` at `8d484d0` and no `feature/email-service` ref. Hosted execution is pending.
+The workflow uses `pull_request` and `workflow_dispatch`, read-only contents permission, pinned checkout and setup actions, Python 3.12 and an isolated PostgreSQL 17 service. It checks formatting, lint, types, migrations and schema drift, runs the required PostgreSQL regression with coverage and audits the installed dependencies. Performance benchmarks are excluded from this run. See Publication and hosted verification for the hosted result.
 
 ### Performance targets and remaining work
 
@@ -1872,7 +1872,7 @@ The workflow uses `pull_request` and `workflow_dispatch`, read-only contents per
 | Idle worker activation below 100 ms | Controlled post-commit wake-up took about **64–73 ms**. The dedicated congestion check took **131.35 ms** from submission start to mock provider start. |
 | Provider acceptance typically within 1–3 seconds | Single live calls measured **4.236 s** for Gmail and **1.106 s** for Mailjet. Brevo and Resend live acceptance timings are deferred. |
 
-Further optimization and representative runtime benchmarking remain paused. Gmail SMTP and Mailjet live-send verification is complete. Brevo and Resend live verification is deferred while keys are unavailable. Live webhooks and hosted Actions remain pending. Every additional email requires explicit recipient authorization.
+Further optimization and representative runtime benchmarking remain paused. Gmail SMTP and Mailjet live-send verification is complete. Brevo and Resend live verification is deferred while keys are unavailable. Live webhook verification awaits an approved public HTTPS endpoint. Every additional email requires explicit recipient authorization.
 
 ## Final repository review (2026-12-13)
 
@@ -1904,19 +1904,8 @@ Further optimization and representative runtime benchmarking remain paused. Gmai
 
 ### Publication and hosted verification
 
-The next action requires approval to publish `feature/email-service` and to open the draft pull request that triggers CI. Verify the local checkpoint and push only that branch after approval.
-
-```powershell
-git switch feature/email-service
-git status --short --branch
-git log -1 --oneline
-git rev-parse HEAD
-git push --set-upstream origin feature/email-service
-git ls-remote --exit-code origin refs/heads/feature/email-service
-```
-
-1. Confirm the published SHA matches local `HEAD`. On GitHub, open a **draft** pull request with base `main` and compare `feature/email-service`. Leave it open as a draft for verification. [GitHub pull request workflow events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
-2. In the pull request **Checks** tab, open **Verify email service** for that PR and inspect the `verify` job. Confirm installation, Ruff format and lint, mypy, migrations, schema drift, dependency consistency, required PostgreSQL tests and coverage, and the dependency audit. Record the run URL, PR head SHA and outcome in this handoff. A pull request run checks GitHub's temporary merge ref without updating `main`. [GitHub pull request merge ref behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)
-3. If no run starts, check that Actions is enabled and allowed to use the pinned actions and that GitHub can create the temporary PR merge ref. `workflow_dispatch` is only available while the workflow file exists on the default branch. The verified `main` ref at `8d484d0` has no workflow. Any failed or skipped check remains unverified until a subsequent run succeeds. [GitHub manual workflow requirements](https://docs.github.com/en/actions/managing-workflow-runs/manually-running-a-workflow)
-
-Stop after recording hosted verification. Keep `main` unchanged and obtain separate approval for any merge, deployment, or new live message.
+- On 2026-12-13 the user approved publication of `feature/email-service` and creation of a draft pull request against `main`. Verified clean local HEAD `6205da9cf3f8b545d86dc458ba8367176c436592` and both `origin` URLs, then pushed the feature branch and verified the published SHA. `main` was at `8d484d029a416e76cc934d6818c0af6a8b1609e7`.
+- Before pushing, scanned 89 tracked files and 305 reachable Git blobs, along with the reachable path list and commit messages. No active credentials, private keys, or private environment files were found. The retired value in the initial development defaults was a loopback placeholder. It differs from the configured development and test credentials. Read-only role checks confirmed its historical role cannot log in to either configured PostgreSQL instance. No secret value was printed.
+- Opened a draft from `feature/email-service` into `main`. The `pull_request` trigger started hosted verification automatically. [Draft pull request #1](https://github.com/Onkar2104/logsbee-email-service/pull/1)
+- **Hosted verification passed** for PR head `6205da9cf3f8b545d86dc458ba8367176c436592`. The Linux runner installed dependencies in a fresh Python 3.12 virtual environment. Ruff formatting and lint passed, mypy checked 56 source files, PostgreSQL 17 migrated to `0005_service_request_limits`, Alembic detected no schema drift, and `pip check` found no broken requirements. The regression suite passed **72 tests** with **84%** coverage and **4** performance tests deselected. The existing Starlette TestClient deprecation warning remained. The installed dependency audit reported no known vulnerabilities. [Hosted Actions run](https://github.com/Onkar2104/logsbee-email-service/actions/runs/49113485287) · [Verification job](https://github.com/Onkar2104/logsbee-email-service/actions/runs/49113485287/job/151078385838)
+- The PR remains draft for review. Brevo and Resend live testing and live webhook verification remain deferred. Performance optimization stays paused. Any merge, production deployment or new live message requires separate approval.
