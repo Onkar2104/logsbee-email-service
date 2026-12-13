@@ -79,8 +79,9 @@ class EmailWorker:
                     await listener.execute(f"LISTEN {QUEUE_CHANNEL}")
                     while not self.stopping.is_set():
                         async for _ in listener.notifies(timeout=1, stop_after=1):
-                            self.wake.set()
-                            self.wake.clear()
+                            pending_wake = self.wake
+                            self.wake = asyncio.Event()
+                            pending_wake.set()
             except Error:
                 logger.warning("queue_listener_unavailable")
                 await wait_for_event(self.stopping, self.settings.email_worker_poll_seconds)
@@ -102,6 +103,9 @@ class EmailWorker:
 
     async def deliver(self, *, critical_only: bool) -> None:
         while not self.stopping.is_set():
+            # Keep the signal for this claim so a notification arriving before the
+            # wait still causes another claim, even if the query returns no row.
+            pending_wake = self.wake
             try:
                 claim = await self.queue.claim(critical_only=critical_only)
                 if claim is not None:
@@ -109,7 +113,7 @@ class EmailWorker:
                     continue
             except SQLAlchemyError:
                 logger.warning("queue_delivery_database_unavailable")
-            await wait_for_event(self.wake, self.settings.email_worker_poll_seconds)
+            await wait_for_event(pending_wake, self.settings.email_worker_poll_seconds)
 
     async def deliver_claim(self, claim: EmailClaim) -> None:
         started = perf_counter()

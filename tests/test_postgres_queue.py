@@ -55,6 +55,7 @@ from app.providers.base import (
 from app.providers.mock import MockEmailProvider
 from app.services.email_queue import (
     QUEUE_CHANNEL,
+    EmailClaim,
     EmailQueue,
     EmailSubmission,
     IdempotencyConflict,
@@ -203,9 +204,12 @@ async def test_batch_submission_rolls_back_when_delivery_window_is_invalid(
         with pytest.raises(ValueError):
             await queue.submit_many(session, [submission, invalid])
     async with queue.sessions() as session:
-        assert await session.scalar(
-            select(QueuedEmail).where(QueuedEmail.idempotency_key == submission.idempotency_key)
-        ) is None
+        assert (
+            await session.scalar(
+                select(QueuedEmail).where(QueuedEmail.idempotency_key == submission.idempotency_key)
+            )
+            is None
+        )
 
 
 async def test_abandoned_attempt_is_not_resent(
@@ -673,13 +677,7 @@ async def test_service_rate_limit_leases_never_exceed_shared_cap_across_processe
                 return error.status_code
             return 200
 
-    outcomes = await asyncio.gather(
-        *(
-            consume(limiter)
-            for limiter in limiters
-            for _ in range(12)
-        )
-    )
+    outcomes = await asyncio.gather(*(consume(limiter) for limiter in limiters for _ in range(12)))
     minute = datetime.now(UTC).replace(second=0, microsecond=0)
     async with queue.sessions() as session:
         reserved = await session.scalar(
@@ -858,3 +856,86 @@ async def test_critical_delivery_uses_reserved_capacity_under_normal_load(
         worker.stop()
         release_normal.set()
         await asyncio.wait_for(run, 5)
+
+
+async def test_notification_wakes_critical_lane_after_an_empty_claim(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    test_schema: tuple[URL, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty_claim = asyncio.Event()
+    return_empty_claim = asyncio.Event()
+    notification_received = asyncio.Event()
+    provider_started = asyncio.Event()
+    claim = queue.claim
+
+    async def pause_empty_claim(*, critical_only: bool = False) -> EmailClaim | None:
+        result = await claim(critical_only=critical_only)
+        if critical_only and not empty_claim.is_set():
+            assert result is None
+            empty_claim.set()
+            await return_empty_claim.wait()
+        return result
+
+    class ObservedWake(asyncio.Event):
+        def set(self) -> None:
+            super().set()
+            notification_received.set()
+
+    class ObservedProvider(MockEmailProvider):
+        async def send_email(self, email_content: EmailContent) -> EmailDeliveryResult:
+            provider_started.set()
+            return await super().send_email(email_content)
+
+    url, schema = test_schema
+    listener_url = url.update_query_dict({"application_name": schema})
+    settings = get_settings().model_copy(
+        update={
+            "database_url": listener_url.render_as_string(hide_password=False),
+            "email_worker_poll_seconds": 3,
+            "email_worker_concurrency": 2,
+        }
+    )
+    worker = EmailWorker(settings, queue, ObservedProvider())
+    monkeypatch.setattr(queue, "claim", pause_empty_claim)
+    monkeypatch.setattr(worker, "wake", ObservedWake())
+    listener = asyncio.create_task(worker.listen())
+    delivery = asyncio.create_task(worker.deliver(critical_only=True))
+    try:
+        await asyncio.wait_for(empty_claim.wait(), 4)
+        # Synchronize with the real LISTEN connection before committing the critical email.
+        connection = await AsyncConnection.connect(
+            url.set(drivername="postgresql").render_as_string(hide_password=False),
+            autocommit=True,
+        )
+        async with connection:
+            async with asyncio.timeout(4):
+                while True:
+                    cursor = await connection.execute(
+                        "SELECT 1 FROM pg_stat_activity "
+                        "WHERE application_name = %s AND query = %s AND state = 'idle'",
+                        (schema, f"LISTEN {QUEUE_CHANNEL}"),
+                    )
+                    if await cursor.fetchone() is not None:
+                        break
+                    await asyncio.sleep(0.02)
+        started = perf_counter()
+        await submit(queue, replace(submission, priority=EmailPriority.CRITICAL))
+        committed = perf_counter()
+        try:
+            await asyncio.wait_for(notification_received.wait(), 1)
+        except TimeoutError:
+            pytest.fail("Committed queue insert did not notify the listener")
+        return_empty_claim.set()
+        await asyncio.wait_for(provider_started.wait(), 4)
+        provider_start = perf_counter()
+        print(
+            f"critical_submit_ms={(committed - started) * 1000:.2f} "
+            f"critical_post_commit_provider_start_ms={(provider_start - committed) * 1000:.2f}"
+        )
+        assert provider_start - committed < 1
+    finally:
+        return_empty_claim.set()
+        worker.stop()
+        await asyncio.wait_for(asyncio.gather(listener, delivery), 5)
