@@ -198,8 +198,10 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8090/api/v1/emails/$emailId" -Headers @
 Open Mailpit at `http://127.0.0.1:8025`. The recorded SMTP status is `accepted` after
 the server accepts the message. Use a new idempotency key for a new message.
 For a real SMTP account, use the provider's host, port, verified TLS, and actual sender,
-with a development recipient allowlist. For Gmail, configure the account according to
-[Google's SMTP setup guidance](https://support.google.com/a/answer/176600).
+with a development recipient allowlist. The handoff includes the exact local settings
+for [Gmail setup and the first live test](DEVELOPMENT_HANDOFF.md#gmail-setup-and-first-live-test).
+Google documents the [SMTP settings](https://support.google.com/mail/answer/7104828)
+and [app-password requirements](https://support.google.com/mail/answer/185833).
 Keep SPF, DKIM, and DMARC configured through the chosen provider before sending mail
 outside a local sink.
 

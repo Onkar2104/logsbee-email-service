@@ -1598,3 +1598,176 @@ Command: `\.venv\Scripts\python.exe -m pytest -q --require-postgres -m performan
 1. Obtain the user's decision on proceeding with provider verification on the measured local baseline or running the same benchmark on an approved representative environment before evaluating architectural changes.
 2. After approval of the performance disposition, run the README loopback SMTP smoke. Obtain private provider configuration and an explicitly authorized test recipient before any live delivery. Complete the per-provider acceptance, delivery, webhook, reconciliation, failover, metering, and suppression checks above.
 3. Record live results and accessible hosted CI in this file. Use the Section 27 inventory under Phase 9 together with this checkpoint to finish the implementation report. Use the exact Section 28.4 prompt if a new development conversation is needed.
+
+## Manual testing and final verification (2026-12-13)
+
+The user approved manual delivery verification on the measured Performance Optimization V1 baseline. Further local performance optimization is paused. The original targets and documented limitations still apply. Representative runtime benchmarking remains a separate approval decision.
+
+### Fresh loopback SMTP smoke
+
+- Started on clean `feature/email-service` at `1f35438` with Python 3.12.10 from the existing `.venv`. Both approved local databases reported `0005_service_request_limits`. The recorded performance and regression results above describe that commit.
+- **Pass.** A fresh loopback SMTP listener, real Uvicorn API and separate SMTP worker used an isolated migrated schema in `logsbee_email_test`. The real service-registration and RS256 token commands ran with a temporary synthetic private key. `/health`, `/ready`, `/docs` and `/openapi.json` responded. The email list rejected a request without a token and accepted the signed request.
+- **Pass.** Before the worker started, the single submission returned HTTP 202, and an independent PostgreSQL connection saw the committed `queued` row with encrypted payload and zero attempts. The worker processed it and a second sequential submission. The SMTP listener accepted two synthetic multipart messages for a reserved example address over exactly one connection and observed a successful NOOP before reuse.
+- **Pass.** Both API and PostgreSQL records ended in `accepted`. Each had one SMTP attempt with outcome `accepted` and a cleared payload. The SMTP sink supplied transport acceptance only. No inbox delivery was inferred. The generated schema, temporary credentials, listener, and child processes were cleaned up. No external SMTP connection was made.
+
+### Gmail setup and first live test
+
+1. Enable 2-Step Verification on the Gmail account being used for the test. Create an app password in the Google Account settings if the account permits it. If the option is unavailable, check the account policy with the administrator. The SMTP adapter uses SMTP password authentication. [Google app-password instructions](https://support.google.com/mail/answer/185833?hl=en)
+2. Put the following values in the ignored `env/.env.development` file. Create it from `env/.env.development.example` only if it is missing. Leave any development worker stopped during the setup. Keep the account details and app password in the local file. [Google SMTP server settings](https://support.google.com/mail/answer/7104828)
+
+   ```dotenv
+   EMAIL_PROVIDER=smtp
+   EMAIL_FAILOVER_ENABLED=false
+   EMAIL_ALLOWED_RECIPIENT_DOMAINS=gmail.com
+   SMTP_HOST=smtp.gmail.com
+   SMTP_PORT=587
+   SMTP_SECURITY=starttls
+   SMTP_USERNAME=<full Gmail address>
+   SMTP_PASSWORD=<Google app password>
+   SMTP_FROM_EMAIL=<same Gmail address>
+   SMTP_FROM_NAME=LogsBee
+   ```
+
+   | Variable | Purpose |
+   | --- | --- |
+   | `EMAIL_PROVIDER` | Selects the SMTP adapter. |
+   | `EMAIL_FAILOVER_ENABLED` | Keeps the first live test on Gmail alone. |
+   | `EMAIL_ALLOWED_RECIPIENT_DOMAINS` | Allows the authorized recipient's domain. Use `gmail.com` when testing to the configured Gmail mailbox. This is a domain-level restriction. |
+   | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` | Select Google's SMTP server, port 587 and verified STARTTLS. |
+   | `SMTP_USERNAME`, `SMTP_PASSWORD` | Authenticate the Gmail account with its full address and app password. |
+   | `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME` | Set the authorized sender address and visible display name. |
+
+3. Verify queue encryption settings as described in the README's Start the worker section. The current local development configuration did not have a usable key. A fresh local queue needs `EMAIL_ENCRYPTION_KEY` containing a locally generated Base64-encoded 32-byte key. Keep existing keys wherever there is encrypted data. The API and worker must use the same key configuration. The isolated SMTP smoke used a temporary key.
+4. Confirm when configuration is ready and expressly authorize one test message to the configured Gmail account, or identify a different authorized recipient. The test can use a fresh isolated queue with one synthetic message. Verify that the service records `accepted`, then check receipt separately in the authorized inbox. Live Gmail delivery stays **Pending** until configuration and recipient authorization are confirmed.
+
+### Numbered local functional checklist
+
+The **Pass** entries reflect observed results with a real API, worker, and local SMTP listener or the guarded maintenance CLI. The repeatable interactive commands below use the README's [Local SMTP smoke test](README.md#local-smtp-smoke-test) configuration and startup commands. While following this checklist, use loopback SMTP, disable failover, and use the reserved `example.com` domain. Start with the worker stopped to inspect the committed queue before SMTP processing. The isolated smoke used `logsbee_email_test` with a generated schema. The README's interactive workflow uses the existing development database.
+
+#### Local PowerShell helpers
+
+Run these from the repository root. Registration and token creation are Steps 2 and 3. Keep the terminal and disposable private key local.
+
+```powershell
+$manualPython = '.\.venv\Scripts\python.exe'
+$manualBase = 'http://127.0.0.1:8090'
+$manualName = 'manual-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+$manualKey = Join-Path $env:LOCALAPPDATA "LogsBee\ManualKeys\$manualName.pem"
+$manualPermissions = @('--permission','email:send','--permission','email:read',
+    '--permission','email:manage','--permission','template:read','--permission','provider:read')
+
+$registration = & $manualPython -m scripts.register_service_client --service-name $manualName --issuer $manualName --product logsbee --product docsbee --private-key-path $manualKey @manualPermissions
+if ($LASTEXITCODE -ne 0) { throw 'Service registration failed' }
+$manualKeyId = ($registration | Select-String '^Service registered\. Key ID: (.+)$').Matches[0].Groups[1].Value
+
+function Get-ManualToken([string]$Product) {
+    & $manualPython -m scripts.create_service_token --private-key-path $manualKey --key-id $manualKeyId --issuer $manualName --subject $manualName --product $Product @manualPermissions
+    if ($LASTEXITCODE -ne 0) { throw 'Service token creation failed' }
+}
+$logsbeeToken = Get-ManualToken 'logsbee'
+$logsbeeHeaders = @{ Authorization = "Bearer $logsbeeToken" }
+$docsbeeHeaders = @{ Authorization = 'Bearer ' + (Get-ManualToken 'docsbee') }
+
+function Invoke-ManualApi {
+    param([string]$Path, [string]$Method = 'GET', [object]$Payload = $null,
+          [hashtable]$Headers = $logsbeeHeaders)
+    $request = @{ Uri = "$manualBase$Path"; Method = $Method; Headers = $Headers
+                  UseBasicParsing = $true; ErrorAction = 'Stop' }
+    if ($null -ne $Payload) {
+        $request.ContentType = 'application/json'
+        $request.Body = ConvertTo-Json -InputObject $Payload -Depth 8
+    }
+    try {
+        $response = Invoke-WebRequest @request
+        [pscustomobject]@{ Status = [int]$response.StatusCode
+                          Json = ($response.Content | ConvertFrom-Json) }
+    } catch {
+        if ($null -eq $_.Exception.Response) { throw }
+        [pscustomobject]@{ Status = [int]$_.Exception.Response.StatusCode
+                          Json = $_.ErrorDetails.Message }
+    }
+}
+
+function New-ManualEmail([string]$Template = 'welcome') {
+    @{ recipient = 'mailbox@example.com'; template_name = $Template
+       idempotency_key = [guid]::NewGuid().ToString('N') }
+}
+
+function Get-ManualStatus([string]$EmailId) {
+    Invoke-ManualApi "/api/v1/emails/$EmailId"
+}
+```
+
+Tokens expire after five minutes by default. Reassign `$logsbeeToken = Get-ManualToken 'logsbee'` and `$logsbeeHeaders = @{Authorization="Bearer $logsbeeToken"}` before repeating an authenticated request with an expired token. Refresh the DocsBee header in the same way with the DocsBee product.
+
+1. **Pass — health and readiness.** Run `Invoke-ManualApi '/health' -Headers @{}` and `Invoke-ManualApi '/ready' -Headers @{}`. Both return 200 with `status=ok`.
+2. **Pass — service registration.** Run the registration command in the helper block. It reports a key ID and private key path. The synthetic registration used each product under its own service identity. The interactive command uses one service authorized for both products.
+3. **Pass — RS256 JWT.** Run the token commands in the same block. `Invoke-ManualApi '/api/v1/emails'` returns 200 with the LogsBee token. `Invoke-ManualApi '/api/v1/emails' -Headers @{}` returns 401.
+4. **Pass — Swagger route and bearer contract. Pending — browser click-through.** Open `http://127.0.0.1:8090/docs`, choose **Authorize**, paste the token value, and execute `GET /api/v1/emails`. Expect 200. The local smoke verified the page, OpenAPI bearer scheme and authenticated route programmatically.
+5. **Pass — single send and SMTP acceptance.** With the worker stopped, run `$singleBody = New-ManualEmail; $single = Invoke-ManualApi '/api/v1/emails/send' POST $singleBody; $singleId = $single.Json.data.email_id`. Expect 202 and `queued` from `Get-ManualStatus $singleId`. Verify the database row below, start the worker and repeat the status command until `accepted`. Repeat with a fresh body after the first acceptance to test connection reuse on a sink that exposes connection counts. The smoke observed one connection and a NOOP for two sequential sends.
+6. **Pass — bulk.** Run `$bulk = Invoke-ManualApi '/api/v1/emails/bulk' POST @{emails=@((New-ManualEmail),(New-ManualEmail))}; $bulk.Json.data | ForEach-Object { Get-ManualStatus $_.email_id }`. Expect 202 with two distinct IDs and eventually `accepted` for both.
+7. **Pass — registration OTP.** Run the OTP block below with `$otpTemplate = 'registration_otp'`. Expect 202, `critical` priority and eventually `accepted`. The sink shows the synthetic code and subject `Verify your email`.
+8. **Pass — login OTP.** Run the same block with `$otpTemplate = 'login_otp'`. Expect the same status progression with subject `Your sign-in code`.
+9. **Pass — password reset OTP.** Run the same block with `$otpTemplate = 'password_reset_otp'`. Expect the same progression with subject `Your password reset code`.
+10. **Pass — template previews.** Run `Invoke-ManualApi '/api/v1/templates'` and `Invoke-ManualApi '/api/v1/templates/preview' POST @{name='welcome'; variables=@{}}`. Expect a 200 template list and a 200 preview with `subject`, `html_body` and `text_body`. Previews do not enqueue messages.
+11. **Pass — product branding and isolation.** Run `Invoke-ManualApi '/api/v1/templates/preview' POST @{name='document_sharing';variables=@{action_url='https://example.com/doc'}} -Headers $docsbeeHeaders`. Expect 200 and DocsBee branding. The same preview with the LogsBee headers returns 404. `Invoke-ManualApi "/api/v1/emails/$singleId" -Headers $docsbeeHeaders` returns 404.
+12. **Pass — status and delivery attempts.** Run `Get-ManualStatus $singleId` and the read-only SQL below. Expect `accepted`, one attempt with provider `smtp` and outcome `accepted`, and no inferred inbox delivery.
+13. **Pass — scheduled delivery.** Run `$scheduledBody = New-ManualEmail; $scheduledBody.scheduled_at = [DateTimeOffset]::UtcNow.AddSeconds(30).ToString('o'); $scheduled = Invoke-ManualApi '/api/v1/emails/send' POST $scheduledBody`. Expect 202 and `scheduled`. Run `Get-ManualStatus $scheduled.Json.data.email_id` before the due time and again after it. Compare the attempt's `started_at` with `scheduled_at` using the SQL below. The attempt must start at or after the due time.
+14. **Pass — cancellation.** Create a fresh scheduled email as in Step 13 with two minutes of lead time, then run `Invoke-ManualApi "/api/v1/emails/$($scheduled.Json.data.email_id)/cancel" POST`. Expect 200 and `cancelled`. After the original due time, still expect no SMTP attempt and a null payload.
+15. **Pass — retry.** Use a loopback SMTP test fixture that responds with a confirmed one-time 451 to the next message's DATA. Submit `$retry = Invoke-ManualApi '/api/v1/emails/send' POST (New-ManualEmail)`. Wait for `retrying`, then run `Invoke-ManualApi "/api/v1/emails/$($retry.Json.data.email_id)/retry" POST`. Expect 200, then one `retryable` attempt followed by one `accepted` attempt in SQL. Repeating the retry call after acceptance returns 409.
+16. **Pass — idempotency.** Run `$replay = Invoke-ManualApi '/api/v1/emails/send' POST $singleBody`. Expect 202 and the original ID. Set `$singleBody.recipient = 'different@example.com'` and submit it again. Expect 409 and only the original attempt in SQL.
+17. **Pass — expired OTP.** Run the OTP block with `AddSeconds(-5)` instead of `AddMinutes(4)`. Expect 422. To test expiry after queueing, stop the worker, submit a fresh OTP with `AddSeconds(15)`, wait until expiry and restart the worker. Expect `expired`, a null payload and zero attempts.
+18. **Pass — worker restart and recovery.** Stop the local worker with Ctrl+C while the API stays running. Submit `$recovery = Invoke-ManualApi '/api/v1/emails/send' POST (New-ManualEmail)`. Expect 202 and `queued`. Start the worker again with `& $manualPython -m app.workers.email_worker`. Expect the existing ID to reach `accepted` once with one attempt.
+19. **Pass — sensitive payload deletion.** Before starting the worker in Step 5, run the SQL below and expect `payload_deleted=false`. After acceptance repeat it and expect `true`. Check cancellation and expiration similarly without selecting ciphertext or message contents.
+20. **Pass — provider usage.** Run `Invoke-ManualApi '/api/v1/providers/usage?days=1'` and repeat with `-Headers $docsbeeHeaders`. Expect 200 with counts grouped by provider and outcome. Compare the SMTP acceptance and retryable counts with the attempts for the relevant synthetic product and service.
+21. **Pass — local recipient suppression with a seeded fixture. Pending — live provider callback.** To recheck locally, run `& $manualPython -m pytest -q --require-postgres tests/test_postgres_queue.py::test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recipient`. In the manual pass, the seeded LogsBee suppression made the same synthetic recipient fail before SMTP with no attempt and a deleted payload. DocsBee still delivered to that address. A matching permanent bounce or complaint callback is verified separately with each configured provider.
+22. **Pass — cleanup and synthetic rotation dry runs. Pending — regular development rotation until a usable local key is configured.** Run `& $manualPython -m app.jobs.email_maintenance cleanup` and, after key setup, `& $manualPython -m app.jobs.email_maintenance rotate`. Expect `dry_run=True` and reported counts. The cleanup CLI acquired its lock on the approved development database. Rotation with a valid synthetic key is checked separately in the isolated schema. With no configured key, rotation should exit 1 with an actionable configuration error.
+
+#### OTP and read-only database checks
+
+```powershell
+$otp = New-ManualEmail $otpTemplate
+$otp.variables = @{ code = 'LOCAL123'; expires_in_minutes = 5 }
+$otp.expires_at = [DateTimeOffset]::UtcNow.AddMinutes(4).ToString('o')
+$otpResult = Invoke-ManualApi '/api/v1/emails/send' POST $otp
+Get-ManualStatus $otpResult.Json.data.email_id
+```
+
+Connect with `psql -h 127.0.0.1 -d logsbee_email -U <configured-local-role>`. Use the authorized local database login and the UUID from the test response.
+
+```sql
+\set email_id '<UUID from the response>'
+SELECT status, attempt_count, scheduled_at, payload IS NULL AS payload_deleted
+FROM queued_emails WHERE id = :'email_id'::uuid;
+
+SELECT attempt_number, provider, outcome, started_at, finished_at
+FROM email_attempts WHERE email_id = :'email_id'::uuid
+ORDER BY attempt_number;
+```
+
+### Pending live providers
+
+After the approved Gmail test, configure and test one provider at a time in the ignored local profile. For each test, keep `EMAIL_FAILOVER_ENABLED=false`, set `SMTP_FROM_EMAIL` to a sender authorized by that provider, and restrict `EMAIL_ALLOWED_RECIPIENT_DOMAINS` to the authorized test domain. Restart the test API and worker with the same settings and queue key configuration. Submit one fresh synthetic message to the explicitly approved recipient. The HTTP providers use `SMTP_FROM_EMAIL` and `SMTP_FROM_NAME` as message sender fields.
+
+| Order | Provider and private settings | Callback and expected states | Manual status |
+| ---: | --- | --- | --- |
+| 1 | `EMAIL_PROVIDER=mailjet`, `MAILJET_API_KEY`, `MAILJET_API_SECRET`, `MAILJET_WEBHOOK_USERNAME`, `MAILJET_WEBHOOK_PASSWORD` | Configure HTTPS Basic authentication at `/api/v1/webhooks/mailjet`. Verify the Mailjet message ID, `accepted` on provider success and its authenticated `sent` event, and the recipient's mailbox independently. The adapter maps Mailjet's `sent` event to `accepted`. [Mailjet webhook setup](https://dev.mailjet.com/docs/email-api/webhooks/webhooks-overview) | **Pending** |
+| 2 | `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_WEBHOOK_TOKEN` | Configure the transactional webhook's matching Bearer token at `/api/v1/webhooks/brevo`. Verify `accepted` and a separate move to `delivered` on the correlated authenticated delivery event. [Brevo webhook setup](https://developers.brevo.com/docs/secured-webhooks) | **Pending** |
+| 3 | `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET` | Configure the HTTPS endpoint at `/api/v1/webhooks/resend`. Set its signing secret privately. Verify `accepted` and a separate move to `delivered` on the signed `email.delivered` event. [Resend signature verification](https://resend.com/docs/webhooks/verify-webhooks-requests) | **Pending** |
+
+For each provider, check the attempt and provider usage with Steps 12 and 20. Observe its genuine webhook and preserve the raw request for signature verification where required. An invalid credential must return 401. Replaying a valid in-window callback for the same event must leave the status and attempt count stable and report `applied_events=0`. Verify callback reconciliation from `delivery_unknown` using a controlled provider fixture and confirm that a permanent bounce or complaint suppresses later messages for that product. A controlled confirmed transient rejection may permit failover. An ambiguous acceptance must stop automatic sending until reconciliation establishes the outcome. This behavior passed automated fixture coverage. Live sender configuration, credentials, callback access, authorized recipients and observed provider results remain **Pending**.
+
+### GitHub Actions investigation
+
+- **Pass — local workflow review.** `.github/workflows/verify_email_service.yml` parses with `pull_request` and `workflow_dispatch` triggers, read-only repository contents permission, an isolated PostgreSQL 17 CI service, Python 3.12, lint, mypy, migrations, required PostgreSQL tests and a dependency audit.
+- **Pending — hosted verification.** The GitHub connector returned 404 even for repository metadata. The separate read-only Git remote query succeeded and showed the default `main` ref at `8d484d0`, with no advertised `feature/email-service` ref. The local tree at that remote default revision contains no workflow file. The connector's exact access restriction remains unconfirmed. GitHub can return 404 for private resources unavailable to the requesting identity. [GitHub REST troubleshooting](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#404-not-found-for-an-existing-resource)
+- Once publication and a pull request are approved, the existing pull request trigger is the route to a hosted run. Open the authorized PR's **Checks** tab or the repository's **Actions** tab, select **Verify email service**, open the run for the feature commit, and inspect the `verify` job's migration, test and audit steps. GitHub's **Run workflow** button requires the workflow to exist on the default branch and the operator to have write access. [GitHub manual workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+### Section 27 implementation report and next checkpoint
+
+- **Implemented and locally verified.** The separate FastAPI API and worker use PostgreSQL for the durable encrypted queue, service credentials, attempt history, provider health, callbacks, suppression and usage. RS256 authorization, product isolation, distributed rate limiting, versioned templates, scheduled delivery, cancellation, retries and retention passed local checks. The repository layout, existing environment settings, database table inventory, API routes and exact startup commands are recorded in the Phase 9 inventory and README.
+- **Manual defect corrected.** Rotation without a usable development encryption key originally emitted a traceback. Commit `cd340a8` makes the maintenance command exit with an actionable error. A direct CLI retest confirmed exit 1 and the missing-key explanation. The real cleanup dry run acquired its lock and found no eligible data. An isolated rotation dry run with one stale-key candidate reported one row and left its ciphertext intact. A rotation of the regular development queue still requires the correct encryption configuration.
+- **Automated verification after the manual tests.** `python -m pytest -q --require-postgres --cov=app --cov-report=term` passed **59 tests** with **81%** coverage. The upstream Starlette TestClient deprecation warning remains. Ruff formatting and lint passed, mypy passed for **56 source files**, and the installed dependency audit reported no known vulnerabilities. The earlier four dedicated performance tests and 72 Uvicorn baseline cases remain recorded above. The benchmarks were not repeated for this manual phase.
+- **Verified scope and limitations.** Both approved local databases use migration `0005_service_request_limits`, and both `alembic check` runs found no model drift. The tracked environment examples have descriptive comments and recognized keys. Tracked Python module names follow snake_case. The PowerShell checklist blocks parsed, and no generated smoke-test schemas remained. No new settings, tables, migration, public endpoints or external infrastructure were introduced. No external message, remote workflow dispatch, push, merge or deployment occurred. The work is on `feature/email-service`.
+- **Partially verified.** Local transport acceptance, reuse and delivery processing passed. The Swagger bearer contract passed programmatic verification, with the browser click-through pending. Safe failover, ambiguous-outcome handling, callback authentication, replay and reconciliation passed local automated coverage. Live inbox receipt and provider behavior require authorized accounts and recipients.
+- **Pending next action.** Obtain confirmation of the Gmail SMTP and queue key configuration and explicit authorization for one test recipient. Then send the isolated one-message test and verify acceptance and mailbox receipt separately. Mailjet, Brevo and Resend follow in that order. Resume hosted verification only after remote authorization. A representative performance environment requires separate approval. Keep the original Section 20 targets and follow Section 28 for any new conversation.
