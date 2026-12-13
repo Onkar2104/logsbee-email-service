@@ -80,9 +80,7 @@ async def authenticate_service(
         key_id=cast(str, credential_row["key_id"]),
         public_key_pem=cast(str, credential_row["public_key_pem"]),
         authorized_products=frozenset(cast(list[str], credential_row["authorized_products"])),
-        authorized_permissions=frozenset(
-            cast(list[str], credential_row["authorized_permissions"])
-        ),
+        authorized_permissions=frozenset(cast(list[str], credential_row["authorized_permissions"])),
         is_active=cast(bool, credential_row["service_is_active"]),
         is_key_active=cast(bool, credential_row["key_is_active"])
         and credential_row["key_revoked_at"] is None,

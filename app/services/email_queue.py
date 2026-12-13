@@ -125,8 +125,15 @@ class EmailQueue:
                 )
             prepared.setdefault(
                 key,
-                (request, digest, content, scheduled_at, expires_at, available_at,
-                 expires_at is None or expires_at > available_at),
+                (
+                    request,
+                    digest,
+                    content,
+                    scheduled_at,
+                    expires_at,
+                    available_at,
+                    expires_at is None or expires_at > available_at,
+                ),
             )
 
         keys = list(prepared)
@@ -210,9 +217,7 @@ class EmailQueue:
                     )
                 email_ids[key] = email
         if any(key not in email_ids for key in keys):
-            raise IdempotencyConflict(
-                "Idempotency key has already been used for another request"
-            )
+            raise IdempotencyConflict("Idempotency key has already been used for another request")
         return [
             email_ids[(item.service_client_id, item.product, item.idempotency_key)]
             for item in requests

@@ -661,6 +661,7 @@ async def test_service_rate_limit_leases_never_exceed_shared_cap_across_processe
     process_count: int,
 ) -> None:
     maximum = 19
+    request_time = datetime.now(UTC)
     limiters = [ServiceRateLimiter() for _ in range(process_count)]
 
     async def consume(limiter: ServiceRateLimiter) -> int:
@@ -670,6 +671,7 @@ async def test_service_rate_limit_leases_never_exceed_shared_cap_across_processe
                     session,
                     submission.service_client_id,
                     maximum_requests=maximum,
+                    now=request_time,
                 )
             except HTTPException as error:
                 assert error.status_code == 429
@@ -678,7 +680,7 @@ async def test_service_rate_limit_leases_never_exceed_shared_cap_across_processe
             return 200
 
     outcomes = await asyncio.gather(*(consume(limiter) for limiter in limiters for _ in range(12)))
-    minute = datetime.now(UTC).replace(second=0, microsecond=0)
+    minute = request_time.replace(second=0, microsecond=0)
     async with queue.sessions() as session:
         reserved = await session.scalar(
             select(ServiceRequestLimit.request_count).where(
@@ -698,6 +700,7 @@ async def test_local_rate_limit_leases_amortize_hot_row_updates(
 ) -> None:
     limiter = ServiceRateLimiter()
     maximum = 40
+    request_time = datetime.now(UTC)
 
     async def consume() -> None:
         async with queue.sessions() as session:
@@ -705,12 +708,13 @@ async def test_local_rate_limit_leases_amortize_hot_row_updates(
                 session,
                 submission.service_client_id,
                 maximum_requests=maximum,
+                now=request_time,
             )
 
     await asyncio.gather(*(consume() for _ in range(maximum)))
 
     assert limiter.lease_acquisitions <= 10
-    minute = datetime.now(UTC).replace(second=0, microsecond=0)
+    minute = request_time.replace(second=0, microsecond=0)
     async with queue.sessions() as session:
         reserved = await session.scalar(
             select(ServiceRequestLimit.request_count).where(
