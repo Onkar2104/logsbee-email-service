@@ -1,12 +1,14 @@
 """Authenticated email submission, status, and delivery management."""
 
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import select, tuple_
 from starlette.responses import Response
 
@@ -18,7 +20,7 @@ from app.core.settings import get_settings
 from app.database.session import session_factory
 from app.models import QueuedEmail
 from app.models.email_queue import EmailPriority, EmailStatus
-from app.providers.base import EmailContent
+from app.providers.base import EmailContent, PdfAttachment
 from app.services.email_queue import EmailQueue, EmailSubmission, IdempotencyConflict, RetryPolicy
 from app.services.email_templates import (
     EmailProduct,
@@ -37,10 +39,37 @@ EmailOperator = Annotated[ServiceIdentity, Depends(require_service_permission("e
 EmailPriorityName = Literal["normal", "high", "critical"]
 SUBMISSION_ERRORS = error_responses(400, 401, 403, 409, 413, 422, 429, 503)
 STATUS_ERRORS = error_responses(401, 403, 404, 409, 422, 429, 503)
+MAX_RECEIPT_PDF_BYTES = 256 * 1024
+
+
+class ReceiptAttachmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    filename: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{1,100}\.pdf$",
+        description="PDF filename matching the submitted receipt number.",
+    )
+    content_base64: str = Field(
+        min_length=8,
+        max_length=4 * ((MAX_RECEIPT_PDF_BYTES + 2) // 3),
+        repr=False,
+        description="A standard base64 PDF, up to 256 KiB before encoding.",
+    )
+
+    @field_validator("content_base64")
+    @classmethod
+    def validate_pdf(cls, value: str) -> str:
+        try:
+            content = b64decode(value, validate=True)
+        except (Base64Error, ValueError):
+            raise ValueError("Receipt attachment encoding is invalid") from None
+        if not content.startswith(b"%PDF-") or len(content) > MAX_RECEIPT_PDF_BYTES:
+            raise ValueError("Receipt attachment must be a PDF of at most 256 KiB")
+        return b64encode(content).decode("ascii")
 
 
 class EmailRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     recipient: EmailStr
@@ -51,6 +80,9 @@ class EmailRequest(BaseModel):
     priority: EmailPriorityName = "normal"
     scheduled_at: AwareDatetime | None = None
     expires_at: AwareDatetime | None = None
+    attachment: ReceiptAttachmentRequest | None = Field(
+        default=None, repr=False, description="Required for the DocsBee payment receipt template."
+    )
 
 
 class BulkEmailRequest(BaseModel):
@@ -136,6 +168,16 @@ def build_submission(request: EmailRequest, identity: ServiceIdentity) -> EmailS
         raise HTTPException(
             status_code=422, detail="Template or template variables are invalid"
         ) from None
+    attachment = None
+    if product is EmailProduct.DOCSBEE and template.name == "payment_receipt":
+        if (
+            request.attachment is None
+            or request.attachment.filename != f"{request.variables.receipt_number}.pdf"
+        ):
+            raise HTTPException(status_code=422, detail="A matching receipt PDF is required")
+        attachment = PdfAttachment(request.attachment.filename, request.attachment.content_base64)
+    elif request.attachment is not None:
+        raise HTTPException(status_code=422, detail="This template does not accept an attachment")
     priority = EmailPriority[request.priority.upper()]
     if template.is_otp:
         duration = request.variables.expires_in_minutes
@@ -160,6 +202,7 @@ def build_submission(request: EmailRequest, identity: ServiceIdentity) -> EmailS
             settings.smtp_from_name,
             html_body=rendered.html_body,
             text_body=rendered.text_body,
+            attachment=attachment,
         ),
         priority,
         request.scheduled_at,
@@ -193,7 +236,13 @@ async def enqueue_emails(
     return emails
 
 
-@router.post("/send", status_code=202, responses=SUBMISSION_ERRORS)
+@router.post(
+    "/send",
+    status_code=202,
+    responses=SUBMISSION_ERRORS,
+    summary="Queue a transactional email",
+    description="Requires email:send. HTTP 202 confirms durable queue acceptance.",
+)
 async def send_email(
     request: EmailRequest,
     identity: EmailSender,
@@ -206,7 +255,13 @@ async def send_email(
     )
 
 
-@router.post("/bulk", status_code=202, responses=SUBMISSION_ERRORS)
+@router.post(
+    "/bulk",
+    status_code=202,
+    responses=SUBMISSION_ERRORS,
+    summary="Queue a batch of transactional emails",
+    description="Requires email:send. HTTP 202 confirms durable acceptance of the batch.",
+)
 async def send_bulk_emails(
     request: BulkEmailRequest,
     identity: EmailSender,

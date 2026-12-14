@@ -4,13 +4,22 @@ import json
 import logging
 import smtplib
 import ssl
+from base64 import b64encode
+from dataclasses import replace
+from email.message import EmailMessage
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
 from app.core.settings import Settings
-from app.providers.base import EmailContent, EmailProviderError, ProviderFailureKind
+from app.providers.base import (
+    EmailContent,
+    EmailProvider,
+    EmailProviderError,
+    PdfAttachment,
+    ProviderFailureKind,
+)
 from app.providers.brevo import BrevoProvider
 from app.providers.factory import (
     configured_provider_names,
@@ -61,6 +70,7 @@ async def test_http_providers_parse_acceptance_response(
     email_content: EmailContent,
 ) -> None:
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response_body))
+    provider: EmailProvider
     if provider_kind == "mailjet":
         provider = MailjetProvider("test-key", "test-secret", transport=transport)
     elif provider_kind == "brevo":
@@ -124,6 +134,56 @@ def test_smtp_requires_tls_for_authentication() -> None:
             security="none",
             timeout_seconds=1,
         )
+
+
+@pytest.mark.parametrize("provider_kind", ["mailjet", "brevo", "resend", "smtp"])
+async def test_providers_preserve_receipt_pdf_attachment(
+    provider_kind: str, email_content: EmailContent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = b"%PDF-1.4\nsynthetic receipt"
+    filename = "RECEIPT-001.pdf"
+    encoded_pdf = b64encode(pdf).decode("ascii")
+    email = replace(email_content, attachment=PdfAttachment(filename, encoded_pdf))
+
+    def handle_http(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if provider_kind == "mailjet":
+            assert payload["Messages"][0]["Attachments"] == [
+                {
+                    "ContentType": "application/pdf",
+                    "Filename": filename,
+                    "Base64Content": encoded_pdf,
+                }
+            ]
+            return httpx.Response(200, json={"Messages": [{"To": [{"MessageID": "receipt"}]}]})
+        if provider_kind == "brevo":
+            assert payload["attachment"] == [{"name": filename, "content": encoded_pdf}]
+            return httpx.Response(200, json={"messageId": "receipt"})
+        assert payload["attachments"] == [{"filename": filename, "content": encoded_pdf}]
+        return httpx.Response(200, json={"id": "receipt"})
+
+    transport = httpx.MockTransport(handle_http)
+    provider: EmailProvider
+    if provider_kind == "mailjet":
+        provider = MailjetProvider("test-key", "test-secret", transport=transport)
+    elif provider_kind == "brevo":
+        provider = BrevoProvider("test-key", transport=transport)
+    elif provider_kind == "resend":
+        provider = ResendProvider("test-key", transport=transport)
+    else:
+        provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
+
+        def record_attachment(message: EmailMessage, _: EmailContent) -> None:
+            attachment = next(message.iter_attachments())
+            assert attachment.get_filename() == filename
+            assert attachment.get_content_type() == "application/pdf"
+            assert attachment.get_payload(decode=True) == pdf
+
+        monkeypatch.setattr(provider, "_send_blocking", record_attachment)
+    try:
+        await provider.send_email(email)
+    finally:
+        await provider.close()
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 import asyncio
 import smtplib
 import ssl
+from base64 import b64decode
 from email.message import EmailMessage
 from threading import Lock
 
@@ -59,6 +60,13 @@ class SmtpProvider(EmailProvider):
             message.set_content(email_content.text_body)
         if email_content.html_body:
             message.add_alternative(email_content.html_body, subtype="html")
+        if attachment := email_content.attachment:
+            message.add_attachment(
+                b64decode(attachment.content_base64),
+                maintype="application",
+                subtype="pdf",
+                filename=attachment.filename,
+            )
 
         try:
             await self._rate_limiter.wait_for_permit()

@@ -112,7 +112,11 @@ class EmailQueue:
             scheduled_at = normalize_timestamp(request.scheduled_at)
             expires_at = normalize_timestamp(request.expires_at)
             available_at = max(now, scheduled_at) if scheduled_at else now
-            content = EMAIL_CONTENT.dump_json(request.content, exclude={"attempt_id"})
+            excluded_content_fields = {"attempt_id"}
+            if request.content.attachment is None:
+                # Keep fingerprints compatible with email requests queued before attachments.
+                excluded_content_fields.add("attachment")
+            content = EMAIL_CONTENT.dump_json(request.content, exclude=excluded_content_fields)
             request_metadata = json.dumps(
                 [request.priority, str(scheduled_at), str(expires_at)], separators=(",", ":")
             ).encode()

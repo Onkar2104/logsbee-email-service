@@ -1,4 +1,4 @@
-{{ template.subject }}
+{{ subject }}
 
 {{ template.introduction }}
 {% if variables.details %}

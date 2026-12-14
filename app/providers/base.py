@@ -1,10 +1,18 @@
 """Shared email delivery types and provider interface."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
+
+
+@dataclass(frozen=True)
+class PdfAttachment:
+    """A validated PDF already encoded for HTTP email providers."""
+
+    filename: str
+    content_base64: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -20,6 +28,7 @@ class EmailContent:
     reply_to: str | None = None
     expires_at: datetime | None = None
     attempt_id: UUID | None = None
+    attachment: PdfAttachment | None = field(default=None, repr=False)
 
     def ensure_delivery_window(self) -> None:
         if self.expires_at is not None and self.expires_at <= datetime.now(UTC):

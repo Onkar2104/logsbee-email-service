@@ -274,3 +274,16 @@ Local development and hosted CI are verified. Production deployment and product 
 ---
 
 <div align="center">LogsBee Email Service · Built for LogsBee products</div>
+
+## LogsBee User and DocsBee callers
+
+Register each caller separately with the existing registration command. The issuer and subject must match the chosen service name, and the audience is the default `logsbee-email-service`. Grant only `email:send`.
+
+| Suggested service name | Product | Key ID example |
+| --- | --- | --- |
+| `logsbee-user` | `logsbee` | `identity-email-key` |
+| `docsbee-backend` | `docsbee` | `docsbee-email-key` |
+
+Use a different RSA private PEM for each caller. Run `python -m scripts.register_service_client --help` for local identity registration. The existing add-key action accepts a public PEM for rotation. Rotate using the existing key lifecycle commands and restart callers after updating their mounted signing key and ID. Use HTTPS for production connections and preserve the existing encryption and idempotency index keys.
+
+The caller submits to `POST /api/v1/emails/send`. HTTP 202 confirms durable queue acceptance. Identity submits codes using critical priority and the exact caller expiry. DocsBee `payment_receipt` requires `variables.receipt_number` and a matching `attachment` with `filename` and `content_base64`. The service accepts a single PDF up to 256 KiB for that template, encrypts it in the existing queue and sends it through the configured provider. Keep the HTTP body limit large enough for the base64 envelope. Deploy the compatible API and worker before enabling external mode on callers. Keep the compatible worker running while receipts remain queued. Use the existing local worker or Mailpit instructions to test without sending live email.

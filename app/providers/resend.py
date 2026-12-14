@@ -38,6 +38,10 @@ class ResendProvider(HttpEmailProvider):
         }
         if email_content.reply_to:
             payload["reply_to"] = email_content.reply_to
+        if attachment := email_content.attachment:
+            payload["attachments"] = [
+                {"filename": attachment.filename, "content": attachment.content_base64}
+            ]
         headers = {"Authorization": f"Bearer {self._api_key}"}
         if email_content.attempt_id is not None:
             payload["tags"] = [{"name": "logsbee_attempt", "value": str(email_content.attempt_id)}]

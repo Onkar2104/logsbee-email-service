@@ -37,6 +37,10 @@ class BrevoProvider(HttpEmailProvider):
         }
         if email_content.reply_to:
             payload["replyTo"] = {"email": email_content.reply_to}
+        if attachment := email_content.attachment:
+            payload["attachment"] = [
+                {"name": attachment.filename, "content": attachment.content_base64}
+            ]
         if email_content.attempt_id is not None:
             payload["tags"] = [f"logsbee-{email_content.attempt_id}"]
         return await self.post_email(

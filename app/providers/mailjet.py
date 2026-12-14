@@ -43,6 +43,14 @@ class MailjetProvider(HttpEmailProvider):
             message["TextPart"] = email_content.text_body
         if email_content.reply_to:
             message["ReplyTo"] = {"Email": email_content.reply_to}
+        if attachment := email_content.attachment:
+            message["Attachments"] = [
+                {
+                    "ContentType": "application/pdf",
+                    "Filename": attachment.filename,
+                    "Base64Content": attachment.content_base64,
+                }
+            ]
         if email_content.attempt_id is not None:
             message["CustomID"] = str(email_content.attempt_id)
         return await self.post_email(
