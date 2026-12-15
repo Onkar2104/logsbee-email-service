@@ -339,7 +339,7 @@ recipients and credentials are never metric labels. Operation histograms separat
 service lookup, token verification, rate-limit update/commit, queue insertion and queue commit.
 Pool gauges describe this API process only. Statement duration starts after pool checkout; the
 surrounding authenticated operation duration includes connection acquisition and statement work.
-The per-service rate limiter reserves short PostgreSQL-backed allowance leases, up to eight
+The per-service rate limiter reserves short PostgreSQL-backed allowance leases, up to sixteen
 permits per process based on concurrent local demand. Reservations are committed before a
 process can use them, so the sum reserved across processes cannot exceed the configured cap.
 An unused lease after a process restart can conservatively reduce remaining capacity until the

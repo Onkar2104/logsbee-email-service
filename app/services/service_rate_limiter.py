@@ -18,7 +18,7 @@ from app.core.observability import (
 )
 from app.models.service_client import ServiceRequestLimit
 
-MAX_LOCAL_LEASE_SIZE = 8
+MAX_LOCAL_LEASE_SIZE = 16
 
 
 @dataclass
