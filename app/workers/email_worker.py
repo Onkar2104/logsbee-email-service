@@ -2,9 +2,12 @@
 
 import asyncio
 import logging
+import re
 import signal
 from dataclasses import replace
 from datetime import UTC, datetime
+from logging.handlers import QueueHandler, QueueListener
+from queue import SimpleQueue
 from time import perf_counter
 from uuid import uuid4
 
@@ -12,11 +15,11 @@ from psycopg import AsyncConnection, Error
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.delivery_failures import DeliveryFailure, EmailFailureCode
 from app.core.event_loop import create_event_loop
-from app.core.observability import log_event
+from app.core.observability import log_event, logger
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import Settings, get_settings
-from app.database.session import engine, session_factory
 from app.providers.base import (
     EmailContent,
     EmailDeliveryResult,
@@ -28,7 +31,7 @@ from app.providers.factory import create_email_providers
 from app.services.email_queue import QUEUE_CHANNEL, EmailClaim, EmailQueue, RetryPolicy
 from app.services.provider_health import ProviderHealth
 
-logger = logging.getLogger(__name__)
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 
 
 class EmailWorker:
@@ -51,12 +54,25 @@ class EmailWorker:
         self.worker_id = uuid4()
         self.stopping = asyncio.Event()
         self.wake = asyncio.Event()
+        self.unavailable_operations: set[str] = set()
 
     def stop(self) -> None:
+        if not self.stopping.is_set():
+            log_event("email_worker_shutdown_requested", worker_id=str(self.worker_id))
         self.stopping.set()
         self.wake.set()
 
     async def run(self) -> None:
+        started = perf_counter()
+        log_event(
+            "email_worker_started",
+            worker_id=str(self.worker_id),
+            environment=self.settings.app_environment,
+            providers=",".join(provider.provider_name for provider in self.providers),
+            concurrency=self.settings.email_worker_concurrency,
+            poll_seconds=self.settings.email_worker_poll_seconds,
+            log_level=self.settings.log_level,
+        )
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self.listen())
             tasks.create_task(self.maintain_queue())
@@ -66,6 +82,11 @@ class EmailWorker:
                         critical_only=index == 0 and self.settings.email_worker_concurrency > 1
                     )
                 )
+        log_event(
+            "email_worker_stopped",
+            worker_id=str(self.worker_id),
+            duration_seconds=round(perf_counter() - started, 6),
+        )
 
     async def listen(self) -> None:
         url = make_url(self.settings.database_url).set(drivername="postgresql")
@@ -76,13 +97,14 @@ class EmailWorker:
                     connection_url, autocommit=True, connect_timeout=5
                 ) as listener:
                     await listener.execute(f"LISTEN {QUEUE_CHANNEL}")
+                    self.unavailable_operations.discard("listen")
                     while not self.stopping.is_set():
                         async for _ in listener.notifies(timeout=1, stop_after=1):
                             pending_wake = self.wake
                             self.wake = asyncio.Event()
                             pending_wake.set()
             except Error:
-                logger.warning("queue_listener_unavailable")
+                self.report_database_failure("listen")
                 await wait_for_event(self.stopping, self.settings.email_worker_poll_seconds)
 
     async def maintain_queue(self) -> None:
@@ -96,8 +118,9 @@ class EmailWorker:
                         self.worker_id, self.settings.email_worker_concurrency
                     )
                     next_heartbeat = loop.time() + self.settings.email_worker_heartbeat_seconds
+                self.unavailable_operations.discard("maintain")
             except SQLAlchemyError:
-                logger.warning("queue_maintenance_unavailable")
+                self.report_database_failure("maintain")
             await wait_for_event(self.stopping, self.settings.email_worker_poll_seconds)
 
     async def deliver(self, *, critical_only: bool) -> None:
@@ -107,22 +130,28 @@ class EmailWorker:
             pending_wake = self.wake
             try:
                 claim = await self.queue.claim(critical_only=critical_only)
+                self.unavailable_operations.discard("claim")
                 if claim is not None:
                     await self.deliver_claim(claim)
                     continue
             except SQLAlchemyError:
-                logger.warning("queue_delivery_database_unavailable")
+                self.report_database_failure("claim")
             await wait_for_event(pending_wake, self.settings.email_worker_poll_seconds)
 
     async def deliver_claim(self, claim: EmailClaim) -> None:
         started = perf_counter()
+        log_event(
+            "email_processing_started",
+            worker_id=str(self.worker_id),
+            email_id=str(claim.email_id),
+        )
         done = asyncio.Event()
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self.renew_lease(claim, done))
             try:
                 await self.try_providers(claim)
             except SQLAlchemyError:
-                logger.warning("queue_delivery_database_unavailable")
+                self.report_database_failure("process", claim=claim)
             finally:
                 done.set()
                 if self.settings.performance_timing_enabled:
@@ -150,18 +179,20 @@ class EmailWorker:
                 content = replace(
                     work.content, expires_at=work.expires_at, attempt_id=work.attempt_id
                 )
-                if not self.recipients_allowed(content.recipients, provider):
-                    result: EmailDeliveryResult | ProviderFailureKind = (
-                        ProviderFailureKind.PERMANENT
+                blocked_domain = self.blocked_recipient_domain(content.recipients, provider)
+                if blocked_domain is not None:
+                    result: EmailDeliveryResult | DeliveryFailure = DeliveryFailure(
+                        ProviderFailureKind.PERMANENT, EmailFailureCode.RECIPIENT_DOMAIN_BLOCKED
                     )
                 else:
                     result = await self.send_with_provider(provider, content)
-                    outcome = result
+                    outcome = result.kind if isinstance(result, DeliveryFailure) else result
                 keep_claim = await self.queue.finish(
                     claim,
                     result,
                     attempt_id=work.attempt_id,
                     allow_failover=index < len(self.providers) - 1,
+                    rejected_domain=safe_recipient_domain(blocked_domain),
                 )
                 if self.settings.performance_timing_enabled:
                     finished_at = datetime.now(UTC)
@@ -184,16 +215,17 @@ class EmailWorker:
         self,
         provider: EmailProvider,
         content: EmailContent,
-    ) -> EmailDeliveryResult | ProviderFailureKind:
+    ) -> EmailDeliveryResult | DeliveryFailure:
         started = perf_counter()
         try:
             async with asyncio.timeout(self.settings.email_provider_timeout_seconds * 4):
                 return await provider.send_email(content)
         except EmailProviderError as error:
-            return error.kind
+            return error.failure
+        except TimeoutError:
+            return DeliveryFailure(ProviderFailureKind.AMBIGUOUS, EmailFailureCode.PROVIDER_TIMEOUT)
         except Exception:
-            logger.warning("provider_delivery_outcome_unknown")
-            return ProviderFailureKind.AMBIGUOUS
+            return DeliveryFailure.from_kind(ProviderFailureKind.AMBIGUOUS)
         finally:
             if self.settings.performance_timing_enabled:
                 log_event(
@@ -208,15 +240,50 @@ class EmailWorker:
             try:
                 await self.queue.renew(claim)
             except SQLAlchemyError:
-                logger.warning("queue_lease_renewal_unavailable")
+                self.report_database_failure("renew_lease", claim=claim)
 
-    def recipients_allowed(self, recipients: tuple[str, ...], provider: EmailProvider) -> bool:
+    def blocked_recipient_domain(
+        self, recipients: tuple[str, ...], provider: EmailProvider
+    ) -> str | None:
         domains = self.settings.email_allowed_recipient_domains
         if self.settings.app_environment == "development" and provider.provider_name != "mock":
             domains = domains or ["example.test"]
-        return not domains or all(
-            recipient.rsplit("@", 1)[-1].lower() in domains for recipient in recipients
+        if not domains:
+            return None
+        return next(
+            (
+                domain
+                for recipient in recipients
+                if (domain := recipient.rsplit("@", 1)[-1].lower()) not in domains
+            ),
+            None,
         )
+
+    def report_database_failure(self, operation: str, *, claim: EmailClaim | None = None) -> None:
+        # During an outage, log each idle-loop failure once until that operation succeeds.
+        if claim is None:
+            if operation in self.unavailable_operations:
+                return
+            self.unavailable_operations.add(operation)
+        code = EmailFailureCode.QUEUE_DATABASE_ERROR
+        fields = {"email_id": str(claim.email_id)} if claim is not None else {}
+        log_event(
+            "email_worker_database_error",
+            logging.WARNING,
+            worker_id=str(self.worker_id),
+            operation=operation,
+            failure_code=code.value,
+            detail=code.detail,
+            **fields,
+        )
+
+
+def safe_recipient_domain(domain: str | None) -> str | None:
+    if domain is None or len(domain) > 253 or "." not in domain:
+        return None
+    if all(DNS_LABEL.fullmatch(label) for label in domain.split(".")):
+        return domain
+    return None
 
 
 async def wait_for_event(event: asyncio.Event, timeout: float) -> bool:
@@ -228,6 +295,8 @@ async def wait_for_event(event: asyncio.Event, timeout: float) -> bool:
 
 
 async def main() -> None:
+    from app.database.session import engine, session_factory
+
     settings = get_settings()
     encryption = PayloadEncryption.from_settings(settings)
     retry_policy = RetryPolicy(
@@ -251,6 +320,33 @@ async def main() -> None:
         await engine.dispose()
 
 
+def run_worker() -> None:
+    """Send structured worker output to stderr without blocking the event loop."""
+    records: SimpleQueue[logging.LogRecord] = SimpleQueue()
+    stream = logging.StreamHandler()
+    stream.setFormatter(logging.Formatter("%(message)s"))
+    listener = QueueListener(records, stream)
+    handler = QueueHandler(records)
+    logger.addHandler(handler)
+    logger.propagate = False
+    listener.start()
+    try:
+        logger.setLevel(get_settings().log_level)
+        # Transport debug output can contain response headers or driver diagnostics.
+        for name in ("httpx", "httpcore", "psycopg", "sqlalchemy"):
+            logging.getLogger(name).setLevel(logging.CRITICAL + 1)
+        asyncio.run(main(), loop_factory=create_event_loop)
+    except Exception:
+        log_event(
+            "email_worker_failed",
+            logging.ERROR,
+            detail="The worker could not start or stopped unexpectedly.",
+        )
+        raise SystemExit(1) from None
+    finally:
+        logger.removeHandler(handler)
+        listener.stop()
+
+
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    asyncio.run(main(), loop_factory=create_event_loop)
+    run_worker()

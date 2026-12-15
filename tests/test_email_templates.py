@@ -26,6 +26,7 @@ def test_catalog_renders_all_version_one_templates(product: EmailProduct) -> Non
         "expires_in_minutes": 5,
         "details": "<script>sample</script>",
         "action_url": "https://example.test/action?first=1&second=2",
+        "receipt_number": "RECEIPT-001",
     }
     for template in TEMPLATES[product]:
         variables = TemplateVariables.model_validate(
@@ -68,7 +69,9 @@ def test_template_preview_requires_product_access_and_is_not_cached() -> None:
         )
         response = client.get("/api/v1/templates")
         assert response.status_code == 200
-        assert len(response.json()) == 11
+        assert {template["name"] for template in response.json()} == {
+            template.name for template in TEMPLATES[EmailProduct.LOGSBEE]
+        }
         preview = client.post(
             "/api/v1/templates/preview",
             json={

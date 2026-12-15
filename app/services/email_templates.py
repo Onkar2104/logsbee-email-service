@@ -29,6 +29,7 @@ class TemplateVariables(BaseModel):
     expires_in_minutes: Annotated[int | None, Field(strict=True, ge=1, le=120)] = None
     details: Annotated[str | None, Field(min_length=1, max_length=2000)] = None
     action_url: Annotated[str | None, Field(max_length=2048)] = None
+    receipt_number: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")] = None
 
     @model_validator(mode="after")
     def validate_action_url(self) -> "TemplateVariables":
@@ -88,6 +89,24 @@ TEMPLATES: dict[EmailProduct, tuple[EmailTemplate, ...]] = {
             required_variables=OTP_FIELDS,
         ),
         EmailTemplate(
+            "email_verification_otp",
+            "Verify your email address",
+            "Use this code to verify the email address on your account.",
+            required_variables=OTP_FIELDS,
+        ),
+        EmailTemplate(
+            "password_change_otp",
+            "Confirm your password change",
+            "Use this code to authorize a change to your password.",
+            required_variables=OTP_FIELDS,
+        ),
+        EmailTemplate(
+            "employee_invitation_otp",
+            "Your invitation code",
+            "Use this code to accept your employee invitation.",
+            required_variables=OTP_FIELDS,
+        ),
+        EmailTemplate(
             "two_factor_otp",
             "Your two-factor code",
             "Use this code to complete two-factor authentication.",
@@ -140,6 +159,13 @@ TEMPLATES: dict[EmailProduct, tuple[EmailTemplate, ...]] = {
             "View organization",
             ("details",),
         ),
+        EmailTemplate(
+            "registration_expiration_reminder",
+            "Complete your organization registration",
+            "Verify the administrator email address to complete your registration.",
+            "Resume registration",
+            ("details", "action_url"),
+        ),
     ),
     EmailProduct.DOCSBEE: (
         EmailTemplate(
@@ -180,6 +206,12 @@ TEMPLATES: dict[EmailProduct, tuple[EmailTemplate, ...]] = {
             "Payment confirmed",
             "We received your payment.",
             "View payment details",
+        ),
+        EmailTemplate(
+            "payment_receipt",
+            "Payment receipt",
+            "Your payment acknowledgement is attached. It serves no tax-invoice purpose.",
+            required_variables=("receipt_number",),
         ),
         EmailTemplate(
             "document_retention_warning",
@@ -283,10 +315,22 @@ def render_template(
         raise ValueError("This email template does not accept verification codes")
     if template.action_label is None and variables.action_url is not None:
         raise ValueError("This email template does not accept an action URL")
+    if variables.receipt_number is not None and template.name != "payment_receipt":
+        raise ValueError("This email template does not accept a receipt number")
+    subject = (
+        f"{template.subject} {variables.receipt_number}"
+        if template.name == "payment_receipt"
+        else template.subject
+    )
     environment = template_environment()
-    context = {"template": template, "variables": variables, "branding": branding}
+    context = {
+        "template": template,
+        "subject": subject,
+        "variables": variables,
+        "branding": branding,
+    }
     return RenderedEmail(
-        subject=template.subject,
+        subject=subject,
         html_body=environment.get_template("shared/email.html").render(context),
         text_body=environment.get_template("shared/email.txt").render(context).strip(),
     )

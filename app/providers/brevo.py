@@ -10,6 +10,7 @@ class BrevoProvider(HttpEmailProvider):
     """Deliver email through the Brevo transactional email API."""
 
     provider_name = "brevo"
+    error_code_field = "code"
     endpoint = "https://api.brevo.com/v3/smtp/email"
 
     def __init__(
@@ -37,6 +38,10 @@ class BrevoProvider(HttpEmailProvider):
         }
         if email_content.reply_to:
             payload["replyTo"] = {"email": email_content.reply_to}
+        if attachment := email_content.attachment:
+            payload["attachment"] = [
+                {"name": attachment.filename, "content": attachment.content_base64}
+            ]
         if email_content.attempt_id is not None:
             payload["tags"] = [f"logsbee-{email_content.attempt_id}"]
         return await self.post_email(

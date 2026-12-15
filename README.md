@@ -108,6 +108,47 @@ Starts the HTTP API on port **8090** and accepts email requests.
 python -m app.workers.email_worker
 ```
 
+### Worker logs and delivery diagnostics
+
+The worker writes JSON events to stderr. Set `LOG_LEVEL` to `DEBUG`, `INFO` (default),
+`WARNING`, `ERROR`, or `CRITICAL`. `INFO` includes startup, graceful shutdown, processing,
+provider acceptance, retry scheduling, expiration, and circuit transitions. Failures include
+the email UUID and a stable failure code when available. Idle polling stays quiet.
+
+For a failed OTP, look for its email UUID and `failure_code`. For example, a worker
+configured with `EMAIL_ALLOWED_RECIPIENT_DOMAINS=gmail.com` rejects an `example.com`
+recipient before making a provider request. It emits a record such as the following.
+
+```json
+{
+  "timestamp": "2026-12-15T12:00:00+00:00",
+  "level": "WARNING",
+  "event": "email_recipient_domain_rejected",
+  "email_id": "550e8400-e29b-41d4-a716-446655440000",
+  "failure_code": "recipient_domain_blocked",
+  "failure_kind": "permanent",
+  "detail": "Recipient domain is excluded by the worker's recipient allowlist.",
+  "provider": "mailjet",
+  "recipient_domain": "example.com"
+}
+```
+
+`GET /api/v1/emails/{email_id}` and `GET /api/v1/emails` expose the latest safe
+`failure` for the owning service and product. Both require `email:read`. The object
+contains `code`, `detail`, and optional `provider_http_status` and `provider_code`.
+Codes identify conditions such as blocked or suppressed recipients, provider
+authentication errors, rate limits, network errors, timeouts, and expired delivery
+windows. Logs and status responses exclude full addresses, credentials, OTPs, message
+content, attachments, and raw provider errors. An ambiguous result can reach
+`delivery_unknown`, where it awaits reconciliation and is ineligible for retries.
+Template rendering failures appear in the API log as `email_template_rendering_failed`
+because rendering takes place before queue acceptance.
+
+Apply `python -m alembic upgrade head` before starting the updated API or worker.
+Revision `0006_email_failure_metadata` adds nullable diagnostic columns to
+`queued_emails` and `email_attempts`. Existing records can return `failure: null`.
+Send and bulk submission keep the original queue-acceptance response shape.
+
 Starts the background process that sends queued emails. Both processes must use the same database and encryption key ring.
 
 | Open in browser | Purpose |
@@ -274,3 +315,16 @@ Local development and hosted CI are verified. Production deployment and product 
 ---
 
 <div align="center">LogsBee Email Service · Built for LogsBee products</div>
+
+## LogsBee User and DocsBee callers
+
+Register each caller separately with the existing registration command. The issuer and subject must match the chosen service name, and the audience is the default `logsbee-email-service`. Grant only `email:send`.
+
+| Suggested service name | Product | Key ID example |
+| --- | --- | --- |
+| `logsbee-user` | `logsbee` | `identity-email-key` |
+| `docsbee-backend` | `docsbee` | `docsbee-email-key` |
+
+Use a different RSA private PEM for each caller. Run `python -m scripts.register_service_client --help` for local identity registration. The existing add-key action accepts a public PEM for rotation. Rotate using the existing key lifecycle commands and restart callers after updating their mounted signing key and ID. Use HTTPS for production connections and preserve the existing encryption and idempotency index keys.
+
+The caller submits to `POST /api/v1/emails/send`. HTTP 202 confirms durable queue acceptance. Identity submits codes using critical priority and the exact caller expiry. DocsBee `payment_receipt` requires `variables.receipt_number` and a matching `attachment` with `filename` and `content_base64`. The service accepts a single PDF up to 256 KiB for that template, encrypts it in the existing queue and sends it through the configured provider. Keep the HTTP body limit large enough for the base64 envelope. Deploy the compatible API and worker before enabling external mode on callers. Keep the compatible worker running while receipts remain queued. Use the existing local worker or Mailpit instructions to test without sending live email.

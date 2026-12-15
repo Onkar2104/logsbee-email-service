@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.delivery_failures import DeliveryFailure, EmailFailureCode
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import Settings
 from app.models import EmailAttempt, ProviderEvent, QueuedEmail, SuppressedRecipient
@@ -285,4 +286,11 @@ async def reconcile_provider_event(
         attempt.outcome = event.status.value
         attempt.finished_at = attempt.finished_at or now
         close_email(email, event.status, now)
+        if event.status in (EmailStatus.FAILED, EmailStatus.BOUNCED):
+            failure = DeliveryFailure(
+                ProviderFailureKind.PERMANENT, EmailFailureCode.PROVIDER_REPORTED_FAILURE
+            )
+            if attempt.failure_code is None:
+                attempt.set_failure(failure)
+            email.set_failure(failure)
     return True

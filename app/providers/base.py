@@ -1,10 +1,20 @@
 """Shared email delivery types and provider interface."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import StrEnum
 from uuid import UUID
+
+from app.core.delivery_failures import DeliveryFailure, EmailFailureCode
+from app.core.delivery_failures import ProviderFailureKind as ProviderFailureKind
+
+
+@dataclass(frozen=True)
+class PdfAttachment:
+    """A validated PDF already encoded for HTTP email providers."""
+
+    filename: str
+    content_base64: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -20,6 +30,7 @@ class EmailContent:
     reply_to: str | None = None
     expires_at: datetime | None = None
     attempt_id: UUID | None = None
+    attachment: PdfAttachment | None = field(default=None, repr=False)
 
     def ensure_delivery_window(self) -> None:
         if self.expires_at is not None and self.expires_at <= datetime.now(UTC):
@@ -34,21 +45,23 @@ class EmailDeliveryResult:
     provider_message_id: str | None
 
 
-class ProviderFailureKind(StrEnum):
-    """Delivery failure classification used by retries and safe failover."""
-
-    PERMANENT = "permanent"
-    RETRYABLE = "retryable"
-    AMBIGUOUS = "ambiguous"
-    EXPIRED = "expired"
-
-
 class EmailProviderError(RuntimeError):
     """Normalized provider error that preserves delivery ambiguity."""
 
-    def __init__(self, message: str, kind: ProviderFailureKind) -> None:
+    def __init__(
+        self,
+        message: str,
+        kind: ProviderFailureKind,
+        *,
+        code: EmailFailureCode | None = None,
+        http_status: int | None = None,
+        provider_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.kind = kind
+        self.failure = DeliveryFailure(
+            kind, code or DeliveryFailure.from_kind(kind).code, http_status, provider_code
+        )
 
 
 class EmailProvider(ABC):

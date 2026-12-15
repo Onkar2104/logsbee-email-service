@@ -149,6 +149,16 @@ opaque idempotency key unique to the caller and product. Keep secrets and person
 data out of the key. Bulk submission takes a list
 of the same objects under `emails`. HTTP 202 confirms a durable queue record.
 The worker records provider acceptance separately from confirmed delivery.
+The worker emits structured JSON to stderr at the configured `LOG_LEVEL`
+(`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`). Logs correlate processing, delivery
+failures and retry decisions by email UUID. Domain allowlist failures include the
+blocked domain, and provider failures may include the numeric HTTP status and a
+recognized provider or SMTP code. See [Worker logs and delivery diagnostics](README.md#worker-logs-and-delivery-diagnostics).
+
+Apply Alembic revision `0006_email_failure_metadata` before restarting the API and worker.
+It adds nullable diagnostic fields to attempts and email status rows. The status reads expose
+the latest failure only to the same service and product with `email:read`. Historical rows
+can return `failure: null`.
 
 ```json
 {
@@ -339,7 +349,7 @@ recipients and credentials are never metric labels. Operation histograms separat
 service lookup, token verification, rate-limit update/commit, queue insertion and queue commit.
 Pool gauges describe this API process only. Statement duration starts after pool checkout; the
 surrounding authenticated operation duration includes connection acquisition and statement work.
-The per-service rate limiter reserves short PostgreSQL-backed allowance leases, up to eight
+The per-service rate limiter reserves short PostgreSQL-backed allowance leases, up to sixteen
 permits per process based on concurrent local demand. Reservations are committed before a
 process can use them, so the sum reserved across processes cannot exceed the configured cap.
 An unused lease after a process restart can conservatively reduce remaining capacity until the
