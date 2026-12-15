@@ -149,6 +149,16 @@ opaque idempotency key unique to the caller and product. Keep secrets and person
 data out of the key. Bulk submission takes a list
 of the same objects under `emails`. HTTP 202 confirms a durable queue record.
 The worker records provider acceptance separately from confirmed delivery.
+The worker emits structured JSON to stderr at the configured `LOG_LEVEL`
+(`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`). Logs correlate processing, delivery
+failures and retry decisions by email UUID. Domain allowlist failures include the
+blocked domain, and provider failures may include the numeric HTTP status and a
+recognized provider or SMTP code. See [Worker logs and delivery diagnostics](README.md#worker-logs-and-delivery-diagnostics).
+
+Apply Alembic revision `0006_email_failure_metadata` before restarting the API and worker.
+It adds nullable diagnostic fields to attempts and email status rows. The status reads expose
+the latest failure only to the same service and product with `email:read`. Historical rows
+can return `failure: null`.
 
 ```json
 {

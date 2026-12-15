@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import logging
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,8 @@ from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.observability import STAGE_DURATION
+from app.core.delivery_failures import DeliveryFailure, EmailFailureCode
+from app.core.observability import STAGE_DURATION, log_event
 from app.core.payload_encryption import PayloadEncryption
 from app.models.email_queue import (
     PENDING_EMAIL_STATUSES,
@@ -269,9 +271,15 @@ class EmailQueue:
                 return None
             if email.expires_at is not None and email.expires_at <= now:
                 close_email(email, EmailStatus.EXPIRED, now)
+                log_email_expired(email.id)
                 return None
             if email.payload is None:
+                failure = DeliveryFailure(
+                    ProviderFailureKind.PERMANENT, EmailFailureCode.QUEUE_PAYLOAD_MISSING
+                )
+                email.set_failure(failure)
                 close_email(email, EmailStatus.FAILED, now)
+                log_delivery_failure("email_queue_payload_missing", email.id, failure)
                 return None
             previous = await self.latest_attempt(session, claim.lease_id)
             if previous is not None and (
@@ -298,7 +306,12 @@ class EmailQueue:
                 .limit(1)
             )
             if suppressed is not None:
+                failure = DeliveryFailure(
+                    ProviderFailureKind.PERMANENT, EmailFailureCode.RECIPIENT_SUPPRESSED
+                )
+                email.set_failure(failure)
                 close_email(email, EmailStatus.FAILED, now)
+                log_delivery_failure("email_recipient_suppressed", email.id, failure)
                 return None
             email.attempt_count += 1
             email.lease_expires_at = now + self.lease_duration
@@ -332,8 +345,15 @@ class EmailQueue:
             email = await self._lock_claim(session, claim)
             if email is not None:
                 # Preserve the envelope for recovery if the worker has the wrong key.
-                close_email(email, EmailStatus.RETRYING, datetime.now(UTC))
-                email.available_at = datetime.now(UTC) + self.retry_policy.delay(1)
+                now = datetime.now(UTC)
+                failure = DeliveryFailure(
+                    ProviderFailureKind.RETRYABLE, EmailFailureCode.QUEUE_PAYLOAD_UNREADABLE
+                )
+                email.set_failure(failure)
+                close_email(email, EmailStatus.RETRYING, now)
+                email.available_at = now + self.retry_policy.delay(1)
+                log_delivery_failure("email_queue_payload_unreadable", email.id, failure)
+                log_retry_scheduled(email)
 
     async def renew(self, claim: EmailClaim) -> None:
         async with self.sessions.begin() as session:
@@ -351,11 +371,15 @@ class EmailQueue:
     async def finish(
         self,
         claim: EmailClaim,
-        result: EmailDeliveryResult | ProviderFailureKind,
+        result: EmailDeliveryResult | DeliveryFailure | ProviderFailureKind,
         *,
         attempt_id: UUID | None = None,
         allow_failover: bool = False,
+        rejected_domain: str | None = None,
     ) -> bool:
+        if isinstance(result, ProviderFailureKind):
+            result = DeliveryFailure.from_kind(result)
+        keep_claim = False
         async with self.sessions.begin() as session:
             email = await self._lock_claim(session, claim)
             attempt = await self.latest_attempt(session, claim.lease_id)
@@ -368,6 +392,11 @@ class EmailQueue:
                 return False
             now = datetime.now(UTC)
             attempt.finished_at = now
+            attempt_fields: dict[str, str | int] = {
+                "attempt_id": str(attempt.id),
+                "attempt_number": attempt.attempt_number,
+                "provider": attempt.provider,
+            }
             if isinstance(result, EmailDeliveryResult):
                 attempt.outcome = "accepted"
                 if result.provider_message_id:
@@ -375,30 +404,55 @@ class EmailQueue:
                         :255
                     ]
                 close_email(email, EmailStatus.ACCEPTED, now)
-                return False
-            attempt.outcome = result.value
-            if result is ProviderFailureKind.AMBIGUOUS:
-                close_email(email, EmailStatus.DELIVERY_UNKNOWN, now)
-            elif result is ProviderFailureKind.EXPIRED:
-                close_email(email, EmailStatus.EXPIRED, now)
-            elif result is ProviderFailureKind.RETRYABLE:
-                if allow_failover and email.attempt_count <= self.retry_policy.max_retries:
-                    return True
-                self.schedule_retry(email, now)
             else:
-                close_email(email, EmailStatus.FAILED, now)
-            return False
+                attempt.outcome = result.kind.value
+                attempt.set_failure(result)
+                email.set_failure(result)
+                if result.kind is ProviderFailureKind.AMBIGUOUS:
+                    close_email(email, EmailStatus.DELIVERY_UNKNOWN, now)
+                elif result.kind is ProviderFailureKind.EXPIRED:
+                    close_email(email, EmailStatus.EXPIRED, now)
+                elif result.kind is ProviderFailureKind.RETRYABLE:
+                    keep_claim = (
+                        allow_failover and email.attempt_count <= self.retry_policy.max_retries
+                    )
+                    if not keep_claim:
+                        self.schedule_retry(email, now)
+                else:
+                    close_email(email, EmailStatus.FAILED, now)
+        if isinstance(result, EmailDeliveryResult):
+            log_event("email_provider_accepted", email_id=str(claim.email_id), **attempt_fields)
+        else:
+            event = "email_attempt_failed"
+            if result.code is EmailFailureCode.RECIPIENT_DOMAIN_BLOCKED:
+                event = "email_recipient_domain_rejected"
+                if rejected_domain is not None:
+                    attempt_fields["recipient_domain"] = rejected_domain
+            elif result.kind is ProviderFailureKind.AMBIGUOUS:
+                event = "email_delivery_outcome_unknown"
+            elif result.kind is ProviderFailureKind.EXPIRED:
+                log_email_expired(claim.email_id)
+            log_delivery_failure(event, claim.email_id, result, **attempt_fields)
+        return keep_claim
 
     def schedule_retry(self, email: QueuedEmail, now: datetime) -> None:
         if email.attempt_count > self.retry_policy.max_retries:
             close_email(email, EmailStatus.FAILED, now)
+            log_event(
+                "email_retry_exhausted",
+                logging.WARNING,
+                email_id=str(email.id),
+                attempt_count=email.attempt_count,
+            )
             return
         next_attempt_at = now + self.retry_policy.delay(max(1, email.attempt_count))
         if email.expires_at is not None and next_attempt_at >= email.expires_at:
             close_email(email, EmailStatus.EXPIRED, now)
+            log_email_expired(email.id)
         else:
             close_email(email, EmailStatus.RETRYING, now)
             email.available_at = next_attempt_at
+            log_retry_scheduled(email)
 
     async def defer_claim(self, claim: EmailClaim) -> None:
         async with self.sessions.begin() as session:
@@ -423,6 +477,7 @@ class EmailQueue:
             )
             for email in expired:
                 close_email(email, EmailStatus.EXPIRED, now)
+                log_email_expired(email.id)
             abandoned = await session.scalars(
                 select(QueuedEmail)
                 .where(
@@ -436,13 +491,26 @@ class EmailQueue:
             for email in abandoned:
                 attempt = await self.latest_attempt(session, email.lease_id)
                 if attempt is not None and attempt.finished_at is None:
+                    failure = DeliveryFailure(
+                        ProviderFailureKind.AMBIGUOUS, EmailFailureCode.ATTEMPT_LEASE_EXPIRED
+                    )
                     attempt.outcome = ProviderFailureKind.AMBIGUOUS
                     attempt.finished_at = now
+                    attempt.set_failure(failure)
+                    email.set_failure(failure)
                     close_email(email, EmailStatus.DELIVERY_UNKNOWN, now)
+                    log_delivery_failure(
+                        "email_delivery_outcome_unknown",
+                        email.id,
+                        failure,
+                        attempt_id=str(attempt.id),
+                        provider=attempt.provider,
+                    )
                 elif attempt is not None:
                     self.schedule_retry(email, now)
                 elif email.expires_at is not None and email.expires_at <= now:
                     close_email(email, EmailStatus.EXPIRED, now)
+                    log_email_expired(email.id)
                 else:
                     close_email(email, EmailStatus.QUEUED, now)
 
@@ -501,3 +569,39 @@ def close_email(email: QueuedEmail, status: EmailStatus, now: datetime) -> None:
     email.updated_at = now
     if status not in PENDING_EMAIL_STATUSES:
         email.payload = None
+    if status is EmailStatus.EXPIRED:
+        email.set_failure(DeliveryFailure.from_kind(ProviderFailureKind.EXPIRED))
+    elif status in (EmailStatus.ACCEPTED, EmailStatus.DELIVERED, EmailStatus.CANCELLED):
+        email.set_failure(None)
+
+
+def log_delivery_failure(
+    event: str, email_id: UUID, failure: DeliveryFailure, **fields: str | int
+) -> None:
+    if failure.http_status is not None:
+        fields["provider_http_status"] = failure.http_status
+    if failure.provider_code is not None:
+        fields["provider_code"] = failure.provider_code
+    log_event(
+        event,
+        logging.WARNING,
+        email_id=str(email_id),
+        failure_code=failure.code.value,
+        failure_kind=failure.kind.value,
+        detail=failure.code.detail,
+        **fields,
+    )
+
+
+def log_retry_scheduled(email: QueuedEmail) -> None:
+    log_event(
+        "email_retry_scheduled",
+        email_id=str(email.id),
+        attempt_count=email.attempt_count,
+        next_attempt_at=email.available_at.isoformat(),
+    )
+
+
+def log_email_expired(email_id: UUID) -> None:
+    code = EmailFailureCode.EMAIL_EXPIRED
+    log_event("email_expired", email_id=str(email_id), failure_code=code.value, detail=code.detail)

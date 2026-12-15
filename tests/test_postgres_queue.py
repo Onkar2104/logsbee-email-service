@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hmac
 import json
+import logging
 import secrets
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
@@ -19,7 +20,7 @@ from alembic.script import ScriptDirectory
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport, ReadTimeout, Request, Response
 from psycopg import AsyncConnection
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import URL
@@ -30,7 +31,9 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from alembic import command
 from app.api import authentication, provider_webhooks
 from app.api.authentication import authenticate_service
-from app.api.emails import get_email_queue
+from app.api.emails import EmailReadStatusData, get_email_queue
+from app.core.delivery_failures import EmailFailureCode
+from app.core.errors import ApiSuccess
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import get_settings
 from app.database.local_database import load_local_database_url
@@ -53,6 +56,7 @@ from app.providers.base import (
     EmailProviderError,
     ProviderFailureKind,
 )
+from app.providers.mailjet import MailjetProvider
 from app.providers.mock import MockEmailProvider
 from app.services.email_queue import (
     QUEUE_CHANNEL,
@@ -151,6 +155,36 @@ async def submit(queue: EmailQueue, submission: EmailSubmission) -> UUID:
         return email.id
 
 
+async def test_failure_metadata_migration_preserves_existing_email_and_attempt(
+    queue: EmailQueue, submission: EmailSubmission, test_schema: tuple[URL, str]
+) -> None:
+    email_id = await submit(queue, submission)
+    claim = await queue.claim()
+    assert claim is not None
+    work = await queue.begin_attempt(claim, "mock")
+    assert work is not None
+    await queue.finish(claim, EmailDeliveryResult("mock", "existing-provider-id"))
+    url, schema = test_schema
+    engine = create_engine(url, hide_parameters=True)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            config = Config("alembic.ini")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0005_service_request_limits")
+            command.upgrade(config, "head")
+            command.check(config)
+    finally:
+        engine.dispose()
+
+    async with queue.sessions() as session:
+        email = await session.get_one(QueuedEmail, email_id)
+        attempt = await session.get_one(EmailAttempt, work.attempt_id)
+        assert email.status == EmailStatus.ACCEPTED and email.failure_code is None
+        assert attempt.outcome == "accepted" and attempt.failure_code is None
+        assert attempt.provider_message_id == "existing-provider-id"
+
+
 async def test_idempotency_and_skip_locked(queue: EmailQueue, submission: EmailSubmission) -> None:
     normal_email, duplicate = await asyncio.gather(
         submit(queue, submission), submit(queue, submission)
@@ -235,7 +269,10 @@ async def test_abandoned_attempt_is_not_resent(
         assert email.status == EmailStatus.DELIVERY_UNKNOWN and email.payload is None
 
 
-async def test_retry_limit_and_cancel(queue: EmailQueue, submission: EmailSubmission) -> None:
+async def test_retry_limit_and_cancel(
+    queue: EmailQueue, submission: EmailSubmission, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="logsbee_email")
     email_id = await submit(queue, submission)
     for attempt in range(4):
         claim = await queue.claim()
@@ -245,6 +282,9 @@ async def test_retry_limit_and_cancel(queue: EmailQueue, submission: EmailSubmis
         if attempt < 3:
             await asyncio.sleep(0.02)
     assert await queue.claim() is None
+    events = [event["event"] for event in structured_events(caplog)]
+    assert events.count("email_retry_scheduled") == 3
+    assert events.count("email_retry_exhausted") == 1
     cancelled_id = await submit(queue, replace(submission, idempotency_key="cancel"))
     async with queue.sessions.begin() as session:
         email = await session.get_one(QueuedEmail, email_id)
@@ -274,7 +314,9 @@ async def test_notify_after_commit(
 async def test_queue_discards_payload_if_claim_expires_before_delivery(
     queue: EmailQueue,
     submission: EmailSubmission,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.INFO, logger="logsbee_email")
     email_id = await submit(queue, submission)
     claim = await queue.claim()
     assert claim is not None
@@ -289,6 +331,8 @@ async def test_queue_discards_payload_if_claim_expires_before_delivery(
         email = await session.get_one(QueuedEmail, email_id)
         assert email.status == EmailStatus.EXPIRED and email.payload is None
         assert email.attempt_count == 0
+        assert email.failure_code == EmailFailureCode.EMAIL_EXPIRED
+    assert [event["event"] for event in structured_events(caplog)] == ["email_expired"]
 
 
 async def test_worker_polls_scheduled_email_and_records_heartbeat(
@@ -332,6 +376,7 @@ async def test_worker_polls_scheduled_email_and_records_heartbeat(
 async def test_email_api_commits_idempotent_submissions_and_keeps_ownership(
     queue: EmailQueue,
     submission: EmailSubmission,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     identity = ServiceIdentity(
         "queue-test",
@@ -380,10 +425,213 @@ async def test_email_api_commits_idempotent_submissions_and_keeps_ownership(
         app.dependency_overrides[authenticate_service] = lambda: identity
         cancel = await client.post(f"{prefix}/{email_id}/cancel")
         assert cancel.status_code == 200 and cancel.json()["data"]["status"] == "cancelled"
+        cancelled = [
+            event for event in structured_events(caplog) if event["event"] == "email_cancelled"
+        ]
+        assert len(cancelled) == 1 and cancelled[0]["email_id"] == email_id
         assert (await client.post(f"{prefix}/{email_id}/retry")).status_code == 409
         schema = (await client.get("/openapi.json")).json()
         responses = schema["paths"][f"{prefix}/send"]["post"]["responses"]
         assert set(responses) >= {"202", "401", "403", "409", "422", "503"}
+
+
+async def test_blocked_domain_never_contacts_provider_and_only_owner_can_read_failure(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider_requests: list[Request] = []
+
+    def observe_provider(request: Request) -> Response:
+        provider_requests.append(request)
+        return Response(200, json={"id": "unexpected-provider-acceptance"})
+
+    settings = get_settings().model_copy(update={"email_allowed_recipient_domains": ["gmail.com"]})
+    provider = MailjetProvider("test-key", "test-secret", transport=MockTransport(observe_provider))
+    worker = EmailWorker(settings, queue, provider)
+    identity = ServiceIdentity(
+        "queue-test",
+        "logsbee",
+        frozenset({"email:send", "email:read"}),
+        "queue-test",
+        "test-key",
+        submission.service_client_id,
+    )
+    app = create_app()
+    app.dependency_overrides[authenticate_service] = lambda: identity
+    app.dependency_overrides[get_email_queue] = lambda: queue
+
+    async def database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_database_session] = database_session
+    recipient, otp = "private-recipient@example.com", "731729"
+    payload = {
+        "idempotency_key": "registration-domain-policy",
+        "recipient": recipient,
+        "template_name": "registration_otp",
+        "variables": {"code": otp, "expires_in_minutes": 5},
+        "expires_at": (datetime.now(UTC) + timedelta(minutes=4)).isoformat(),
+    }
+    base = "/api/v1/emails"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            accepted = await client.post(f"{base}/send", json=payload)
+            assert accepted.status_code == 202
+            email_id = UUID(accepted.json()["data"]["email_id"])
+            claim = await queue.claim()
+            assert claim is not None and claim.email_id == email_id
+            await worker.deliver_claim(claim)
+            assert not provider_requests
+
+            response = await client.get(f"{base}/{email_id}")
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            data = ApiSuccess[EmailReadStatusData].model_validate(response.json()).data
+            assert data.status is EmailStatus.FAILED
+            assert data.failure is not None
+            assert data.failure.code is EmailFailureCode.RECIPIENT_DOMAIN_BLOCKED
+            assert data.failure.provider_code is None and data.failure.provider_http_status is None
+            page = await client.get(base)
+            assert page.json()["data"]["emails"][0]["failure"] == data.failure.model_dump(
+                mode="json"
+            )
+
+            app.dependency_overrides[authenticate_service] = lambda: replace(
+                identity, permissions=frozenset({"email:send"})
+            )
+            assert (await client.get(f"{base}/{email_id}")).status_code == 403
+            replay = await client.post(f"{base}/send", json=payload)
+            assert replay.status_code == 202 and "failure" not in replay.json()["data"]
+            app.dependency_overrides[authenticate_service] = lambda: replace(
+                identity, client_id=uuid4()
+            )
+            assert (await client.get(f"{base}/{email_id}")).status_code == 404
+            assert (await client.get(base)).json()["data"]["emails"] == []
+            assert recipient not in response.text and otp not in response.text
+    finally:
+        await provider.close()
+
+    async with queue.sessions() as session:
+        attempt = await session.scalar(
+            select(EmailAttempt).where(EmailAttempt.email_id == email_id)
+        )
+        assert (
+            attempt is not None
+            and attempt.failure_code == EmailFailureCode.RECIPIENT_DOMAIN_BLOCKED
+        )
+    event = next(
+        item
+        for item in structured_events(caplog)
+        if item["event"] == "email_recipient_domain_rejected"
+    )
+    assert event["recipient_domain"] == "example.com" and event["email_id"] == str(email_id)
+    assert event["level"] == "WARNING" and event["provider"] == "mailjet"
+    assert recipient not in caplog.text and otp not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("http_status", "returned_code", "failure_code", "email_status", "safe_code"),
+    [
+        (
+            400,
+            "unrecognized-secret-token",
+            EmailFailureCode.PROVIDER_HTTP_ERROR,
+            EmailStatus.FAILED,
+            None,
+        ),
+        (
+            401,
+            "mj-0015",
+            EmailFailureCode.PROVIDER_AUTHENTICATION_FAILED,
+            EmailStatus.FAILED,
+            "mj-0015",
+        ),
+        (429, None, EmailFailureCode.PROVIDER_RATE_LIMITED, EmailStatus.RETRYING, None),
+        (503, None, EmailFailureCode.PROVIDER_HTTP_ERROR, EmailStatus.DELIVERY_UNKNOWN, None),
+        (None, None, EmailFailureCode.PROVIDER_TIMEOUT, EmailStatus.DELIVERY_UNKNOWN, None),
+    ],
+)
+async def test_worker_records_safe_provider_failures_and_preserves_delivery_policy(
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    caplog: pytest.LogCaptureFixture,
+    http_status: int | None,
+    returned_code: str | None,
+    failure_code: EmailFailureCode,
+    email_status: EmailStatus,
+    safe_code: str | None,
+) -> None:
+    caplog.set_level(logging.INFO, logger="logsbee_email")
+    private_error = "private@example.test 731729 raw-provider-body"
+
+    def reject(request: Request) -> Response:
+        if http_status is None:
+            raise ReadTimeout(private_error, request=request)
+        return Response(
+            http_status, json={"ErrorCode": returned_code, "ErrorMessage": private_error}
+        )
+
+    provider = MailjetProvider("test-key", "test-secret", transport=MockTransport(reject))
+    worker = EmailWorker(get_settings(), queue, provider)
+    email_id = await submit(queue, submission)
+    claim = await queue.claim()
+    assert claim is not None
+    try:
+        await worker.deliver_claim(claim)
+    finally:
+        await provider.close()
+    async with queue.sessions() as session:
+        email = await session.get_one(QueuedEmail, email_id)
+        attempt = await session.scalar(
+            select(EmailAttempt).where(EmailAttempt.email_id == email_id)
+        )
+        assert attempt is not None and attempt.finished_at is not None
+        assert email.status == email_status
+        assert (
+            attempt.failure_code,
+            attempt.failure_http_status,
+            attempt.failure_provider_code,
+        ) == (failure_code, http_status, safe_code)
+        assert (email.failure_code, email.failure_http_status, email.failure_provider_code) == (
+            failure_code,
+            http_status,
+            safe_code,
+        )
+        response_failure = EmailReadStatusData.from_email(email).failure
+        assert response_failure is not None
+        assert (
+            response_failure.code,
+            response_failure.provider_http_status,
+            response_failure.provider_code,
+        ) == (failure_code, http_status, safe_code)
+    events = structured_events(caplog)
+    assert events[0]["event"] == "email_processing_started"
+    failure_event = next(event for event in events if event.get("failure_code") == failure_code)
+    assert failure_event.get("provider_http_status") == http_status
+    assert failure_event.get("provider_code") == safe_code
+    assert ("email_retry_scheduled" in {event["event"] for event in events}) == (
+        email_status is EmailStatus.RETRYING
+    )
+    assert ("email_delivery_outcome_unknown" in {event["event"] for event in events}) == (
+        email_status is EmailStatus.DELIVERY_UNKNOWN
+    )
+    for sensitive in (
+        "private@example.test",
+        "731729",
+        "raw-provider-body",
+        "unrecognized-secret-token",
+        "test-secret",
+    ):
+        assert sensitive not in caplog.text
+
+
+def structured_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
+    return [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "logsbee_email"
+    ]
 
 
 @pytest.mark.parametrize("failure", [ProviderFailureKind.RETRYABLE, ProviderFailureKind.AMBIGUOUS])
@@ -423,7 +671,10 @@ async def test_worker_fails_over_only_after_safe_failure(
         assert len(attempts) == 1 and not backup.sent_emails
 
 
-async def test_provider_circuit_allows_only_one_probe(queue: EmailQueue) -> None:
+async def test_provider_circuit_allows_only_one_probe(
+    queue: EmailQueue, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="logsbee_email")
     health = ProviderHealth(queue.sessions, threshold=1, cooldown_seconds=0, probe_seconds=30)
     initial = await health.reserve("mock")
     assert initial is not None
@@ -435,6 +686,12 @@ async def test_provider_circuit_allows_only_one_probe(queue: EmailQueue) -> None
     assert await health.reserve("mock") is None
     await health.record(probe, EmailDeliveryResult("mock", "probe"))
     assert await health.reserve("mock") is not None
+    transitions = [
+        event["state"]
+        for event in structured_events(caplog)
+        if event["event"] == "email_provider_circuit_transition"
+    ]
+    assert transitions == ["open", "half_open", "closed"]
 
 
 @pytest.mark.parametrize(
@@ -522,6 +779,7 @@ async def test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recip
     queue: EmailQueue,
     submission: EmailSubmission,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     key = secrets.token_bytes(32)
     encryption_key = secrets.token_urlsafe(32) + "="
@@ -586,6 +844,7 @@ async def test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recip
     async with queue.sessions() as session:
         first_email = await session.get_one(QueuedEmail, email_id)
         assert first_email.status == EmailStatus.BOUNCED
+        assert first_email.failure_code == EmailFailureCode.PROVIDER_REPORTED_FAILURE
     second_email_id = await submit(queue, replace(submission, idempotency_key="suppressed"))
     second_claim = await queue.claim()
     assert second_claim is not None and second_claim.email_id == second_email_id
@@ -593,6 +852,10 @@ async def test_signed_webhook_reconciles_ambiguous_delivery_and_suppresses_recip
     async with queue.sessions() as session:
         second_email = await session.get_one(QueuedEmail, second_email_id)
         assert second_email.status == EmailStatus.FAILED and second_email.attempt_count == 0
+        assert second_email.failure_code == EmailFailureCode.RECIPIENT_SUPPRESSED
+    assert any(
+        event["event"] == "email_recipient_suppressed" for event in structured_events(caplog)
+    )
 
 
 async def test_signed_requests_observe_rotation_revocation_and_activation(

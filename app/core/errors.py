@@ -1,5 +1,6 @@
 """Shared API success and error response contracts."""
 
+import logging
 from enum import StrEnum
 from typing import Literal
 
@@ -11,7 +12,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from starlette.exceptions import HTTPException
 
-from app.core.observability import DATABASE_POOL_TIMEOUTS
+from app.core.delivery_failures import EmailFailureCode
+from app.core.observability import DATABASE_POOL_TIMEOUTS, log_event
 
 
 class ResponseCode(StrEnum):
@@ -57,6 +59,7 @@ ERROR_CODES = {
     413: ResponseCode.INVALID_REQUEST,
     422: ResponseCode.VALIDATION_ERROR,
     429: ResponseCode.RATE_LIMIT_EXCEEDED,
+    500: ResponseCode.INTERNAL_ERROR,
     503: ResponseCode.SERVICE_UNAVAILABLE,
 }
 
@@ -71,6 +74,7 @@ def error_responses(*statuses: int) -> dict[int | str, dict[str, object]]:
         413: "Request body exceeds the limit.",
         422: "Request validation failed.",
         429: "The request rate limit was exceeded.",
+        500: "An internal operation failed.",
         503: "The service is temporarily unavailable.",
     }
     responses: dict[int | str, dict[str, object]] = {}
@@ -110,5 +114,12 @@ async def handle_database_error(request: Request, error: Exception) -> JSONRespo
     assert isinstance(error, SQLAlchemyError)
     if isinstance(error, SQLAlchemyTimeoutError):
         DATABASE_POOL_TIMEOUTS.inc()
+    code = EmailFailureCode.QUEUE_DATABASE_ERROR
+    log_event(
+        "email_api_database_error",
+        logging.WARNING,
+        failure_code=code.value,
+        detail="An email API database operation failed.",
+    )
     body = ApiError(code=ResponseCode.SERVICE_UNAVAILABLE, message="Database operation failed")
     return JSONResponse(body.model_dump(mode="json"), status_code=503)

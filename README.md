@@ -108,6 +108,47 @@ Starts the HTTP API on port **8090** and accepts email requests.
 python -m app.workers.email_worker
 ```
 
+### Worker logs and delivery diagnostics
+
+The worker writes JSON events to stderr. Set `LOG_LEVEL` to `DEBUG`, `INFO` (default),
+`WARNING`, `ERROR`, or `CRITICAL`. `INFO` includes startup, graceful shutdown, processing,
+provider acceptance, retry scheduling, expiration, and circuit transitions. Failures include
+the email UUID and a stable failure code when available. Idle polling stays quiet.
+
+For a failed OTP, look for its email UUID and `failure_code`. For example, a worker
+configured with `EMAIL_ALLOWED_RECIPIENT_DOMAINS=gmail.com` rejects an `example.com`
+recipient before making a provider request. It emits a record such as the following.
+
+```json
+{
+  "timestamp": "2026-12-15T12:00:00+00:00",
+  "level": "WARNING",
+  "event": "email_recipient_domain_rejected",
+  "email_id": "550e8400-e29b-41d4-a716-446655440000",
+  "failure_code": "recipient_domain_blocked",
+  "failure_kind": "permanent",
+  "detail": "Recipient domain is excluded by the worker's recipient allowlist.",
+  "provider": "mailjet",
+  "recipient_domain": "example.com"
+}
+```
+
+`GET /api/v1/emails/{email_id}` and `GET /api/v1/emails` expose the latest safe
+`failure` for the owning service and product. Both require `email:read`. The object
+contains `code`, `detail`, and optional `provider_http_status` and `provider_code`.
+Codes identify conditions such as blocked or suppressed recipients, provider
+authentication errors, rate limits, network errors, timeouts, and expired delivery
+windows. Logs and status responses exclude full addresses, credentials, OTPs, message
+content, attachments, and raw provider errors. An ambiguous result can reach
+`delivery_unknown`, where it awaits reconciliation and is ineligible for retries.
+Template rendering failures appear in the API log as `email_template_rendering_failed`
+because rendering takes place before queue acceptance.
+
+Apply `python -m alembic upgrade head` before starting the updated API or worker.
+Revision `0006_email_failure_metadata` adds nullable diagnostic columns to
+`queued_emails` and `email_attempts`. Existing records can return `failure: null`.
+Send and bulk submission keep the original queue-acceptance response shape.
+
 Starts the background process that sends queued emails. Both processes must use the same database and encryption key ring.
 
 | Open in browser | Purpose |

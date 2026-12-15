@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from app.core.delivery_failures import EmailFailureCode
 from app.core.settings import Settings
 from app.providers.base import (
     EmailContent,
@@ -96,6 +97,7 @@ async def test_http_provider_marks_timeout_as_ambiguous(email_content: EmailCont
     await provider.close()
 
     assert raised_error.value.kind is ProviderFailureKind.AMBIGUOUS
+    assert raised_error.value.failure.code is EmailFailureCode.PROVIDER_TIMEOUT
 
 
 @pytest.mark.asyncio
@@ -230,6 +232,38 @@ async def test_http_provider_classifies_provider_rejections(
     assert raised_error.value.kind is expected_kind
 
 
+@pytest.mark.parametrize(
+    ("provider_name", "payload", "expected_code"),
+    [
+        ("brevo", {"code": "invalid_parameter"}, "invalid_parameter"),
+        ("resend", {"name": "validation_error"}, "validation_error"),
+        ("mailjet", {"Messages": [{"Errors": [{"ErrorCode": "mj-0003"}]}]}, "mj-0003"),
+    ],
+)
+async def test_provider_keeps_recognized_error_codes_from_documented_fields(
+    provider_name: str,
+    payload: dict[str, object],
+    expected_code: str,
+    email_content: EmailContent,
+) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(400, json=payload))
+    provider: EmailProvider
+    if provider_name == "mailjet":
+        provider = MailjetProvider("test-key", "test-secret", transport=transport)
+    elif provider_name == "brevo":
+        provider = BrevoProvider("test-key", transport=transport)
+    else:
+        provider = ResendProvider("test-key", transport=transport)
+    try:
+        with pytest.raises(EmailProviderError) as raised_error:
+            await provider.send_email(email_content)
+    finally:
+        await provider.close()
+    failure = raised_error.value.failure
+    assert failure.code is EmailFailureCode.PROVIDER_HTTP_ERROR
+    assert failure.http_status == 400 and failure.provider_code == expected_code
+
+
 def test_provider_factory_defaults_to_smtp() -> None:
     provider = create_email_provider(Settings(_env_file=None, email_provider="smtp"))
 
@@ -337,6 +371,14 @@ async def test_smtp_reports_setup_failure_without_exposing_credentials(
 
     assert raised_error.value.kind is expected_kind
     assert raised_error.value.__cause__ is None
+    if stage == "authentication":
+        failure = raised_error.value.failure
+        if smtp_code is None:
+            assert failure.code is EmailFailureCode.PROVIDER_NETWORK_ERROR
+            assert failure.provider_code is None
+        else:
+            assert failure.code is EmailFailureCode.PROVIDER_AUTHENTICATION_FAILED
+            assert failure.provider_code == str(smtp_code)
     connection.send_message.assert_not_called()
     connection.close.assert_called_once()
     tls_context = connection.starttls.call_args.kwargs["context"]

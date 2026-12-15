@@ -10,6 +10,7 @@ class BrevoProvider(HttpEmailProvider):
     """Deliver email through the Brevo transactional email API."""
 
     provider_name = "brevo"
+    error_code_field = "code"
     endpoint = "https://api.brevo.com/v3/smtp/email"
 
     def __init__(

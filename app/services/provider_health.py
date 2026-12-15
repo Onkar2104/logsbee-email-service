@@ -1,5 +1,6 @@
 """PostgreSQL-backed circuit breaker shared by all worker processes."""
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.observability import log_event
 from app.models.provider_delivery import ProviderCircuit
 from app.providers.base import EmailDeliveryResult, ProviderFailureKind
 
@@ -57,13 +59,22 @@ class ProviderHealth:
             circuit.probe_id = uuid4()
             circuit.probe_until = now + self.probe_duration
             circuit.updated_at = now
-            return ProviderPermit(provider, circuit.generation, circuit.probe_id)
+            permit = ProviderPermit(provider, circuit.generation, circuit.probe_id)
+        log_event(
+            "email_provider_circuit_transition",
+            provider=provider,
+            previous_state="open",
+            state="half_open",
+            generation=permit.generation,
+        )
+        return permit
 
     async def record(
         self,
         permit: ProviderPermit,
         outcome: EmailDeliveryResult | ProviderFailureKind | None,
     ) -> None:
+        next_state = None
         async with self.sessions.begin() as session:
             circuit = await self.lock_circuit(session, permit.provider)
             if circuit is None or circuit.generation != permit.generation:
@@ -77,11 +88,25 @@ class ProviderHealth:
             if outcome is None or outcome is ProviderFailureKind.EXPIRED:
                 return
             circuit.updated_at = now
+            previous_state = "half_open" if permit.probe_id else "closed"
             if outcome in (ProviderFailureKind.RETRYABLE, ProviderFailureKind.AMBIGUOUS):
                 circuit.consecutive_failures += 1
                 if permit.probe_id or circuit.consecutive_failures >= self.threshold:
                     circuit.opened_until = now + self.cooldown
                     circuit.generation += 1
+                    next_state = "open"
             else:
                 circuit.consecutive_failures = 0
                 circuit.opened_until = None
+                if permit.probe_id:
+                    next_state = "closed"
+            generation = circuit.generation
+        if next_state is not None:
+            log_event(
+                "email_provider_circuit_transition",
+                logging.WARNING if next_state == "open" else logging.INFO,
+                provider=permit.provider,
+                previous_state=previous_state,
+                state=next_state,
+                generation=generation,
+            )

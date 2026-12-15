@@ -10,6 +10,7 @@ class ResendProvider(HttpEmailProvider):
     """Deliver email through the Resend API."""
 
     provider_name = "resend"
+    error_code_field = "name"
     endpoint = "https://api.resend.com/emails"
 
     def __init__(

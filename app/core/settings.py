@@ -91,6 +91,14 @@ class Settings(BaseSettings):
             raise ValueError(f"EMAIL_PROVIDER must be one of {sorted(supported_providers)}")
         return normalized_value
 
+    @field_validator("log_level")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL")
+        return normalized
+
     @model_validator(mode="after")
     def validate_production(self) -> "Settings":
         if self.app_environment != "production":

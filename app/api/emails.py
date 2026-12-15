@@ -1,20 +1,23 @@
 """Authenticated email submission, status, and delivery management."""
 
+import logging
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from jinja2 import TemplateError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import select, tuple_
 from starlette.responses import Response
 
 from app.api.authentication import DatabaseSession, require_service_permission
+from app.core.delivery_failures import EmailFailureCode, safe_provider_code
 from app.core.errors import ApiSuccess, ResponseCode, error_responses
-from app.core.observability import STAGE_DURATION
+from app.core.observability import STAGE_DURATION, log_event
 from app.core.payload_encryption import PayloadEncryption
 from app.core.settings import get_settings
 from app.database.session import session_factory
@@ -37,7 +40,7 @@ EmailSender = Annotated[ServiceIdentity, Depends(require_service_permission("ema
 EmailReader = Annotated[ServiceIdentity, Depends(require_service_permission("email:read"))]
 EmailOperator = Annotated[ServiceIdentity, Depends(require_service_permission("email:manage"))]
 EmailPriorityName = Literal["normal", "high", "critical"]
-SUBMISSION_ERRORS = error_responses(400, 401, 403, 409, 413, 422, 429, 503)
+SUBMISSION_ERRORS = error_responses(400, 401, 403, 409, 413, 422, 429, 500, 503)
 STATUS_ERRORS = error_responses(401, 403, 404, 409, 422, 429, 503)
 MAX_RECEIPT_PDF_BYTES = 256 * 1024
 
@@ -114,7 +117,7 @@ class EmailStatusData(BaseModel):
     scheduled_at: datetime | None
 
     @classmethod
-    def from_email(cls, email: QueuedEmail) -> "EmailStatusData":
+    def from_email(cls, email: QueuedEmail) -> Self:
         priority: EmailPriorityName = ("normal", "high", "critical")[email.priority]
         return cls(
             email_id=email.id,
@@ -126,8 +129,62 @@ class EmailStatusData(BaseModel):
         )
 
 
+class EmailFailureDetails(BaseModel):
+    code: EmailFailureCode
+    detail: str = Field(description="Service-written description of the failure.")
+    provider_http_status: int | None = Field(
+        default=None, ge=100, le=599, description="HTTP status returned by the provider."
+    )
+    provider_code: str | None = Field(
+        default=None,
+        max_length=40,
+        description="Recognized provider error code or SMTP reply code.",
+    )
+
+
+class EmailReadStatusData(EmailStatusData):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "email_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "status": "failed",
+                    "priority": "critical",
+                    "attempt_count": 1,
+                    "created_at": "2026-12-13T00:00:00Z",
+                    "scheduled_at": None,
+                    "failure": {
+                        "code": "recipient_domain_blocked",
+                        "detail": EmailFailureCode.RECIPIENT_DOMAIN_BLOCKED.detail,
+                        "provider_http_status": None,
+                        "provider_code": None,
+                    },
+                }
+            ]
+        }
+    )
+
+    failure: EmailFailureDetails | None = Field(
+        default=None,
+        description="Latest known delivery failure. Older records may have no details.",
+    )
+
+    @classmethod
+    def from_email(cls, email: QueuedEmail) -> Self:
+        data = super().from_email(email)
+        if email.failure_code is not None:
+            code = EmailFailureCode(email.failure_code)
+            data.failure = EmailFailureDetails(
+                code=code,
+                detail=code.detail,
+                provider_http_status=email.failure_http_status,
+                provider_code=safe_provider_code(email.failure_provider_code),
+            )
+        return data
+
+
 class EmailPage(BaseModel):
-    emails: list[EmailStatusData]
+    emails: list[EmailReadStatusData]
     next_cursor: UUID | None
 
 
@@ -165,9 +222,13 @@ def build_submission(request: EmailRequest, identity: ServiceIdentity) -> EmailS
             template, request.variables, get_template_branding(product, settings)
         )
     except (ValueError, LookupError):
+        log_template_failure(logging.WARNING)
         raise HTTPException(
             status_code=422, detail="Template or template variables are invalid"
         ) from None
+    except TemplateError:
+        log_template_failure(logging.ERROR)
+        raise HTTPException(status_code=500, detail="Email template rendering failed") from None
     attachment = None
     if product is EmailProduct.DOCSBEE and template.name == "payment_receipt":
         if (
@@ -208,6 +269,11 @@ def build_submission(request: EmailRequest, identity: ServiceIdentity) -> EmailS
         request.scheduled_at,
         request.expires_at,
     )
+
+
+def log_template_failure(level: int) -> None:
+    code = EmailFailureCode.TEMPLATE_RENDERING_FAILED
+    log_event("email_template_rendering_failed", level, failure_code=code.value, detail=code.detail)
 
 
 async def enqueue_emails(
@@ -295,7 +361,11 @@ async def get_owned_email(
     return email
 
 
-@router.get("", responses=STATUS_ERRORS)
+@router.get(
+    "",
+    responses=STATUS_ERRORS,
+    description="Requires email:read. Lists owned emails with safe delivery failure details.",
+)
 async def list_emails(
     response: Response,
     identity: EmailReader,
@@ -325,25 +395,29 @@ async def list_emails(
         code=ResponseCode.EMAILS_LISTED,
         message="Emails retrieved.",
         data=EmailPage(
-            emails=[EmailStatusData.from_email(email) for email in page],
+            emails=[EmailReadStatusData.from_email(email) for email in page],
             next_cursor=page[-1].id if len(matched) > page_size else None,
         ),
     )
 
 
-@router.get("/{email_id}", responses=STATUS_ERRORS)
+@router.get(
+    "/{email_id}",
+    responses=STATUS_ERRORS,
+    description="Requires email:read. Returns the owned email and any known delivery failure.",
+)
 async def get_email_status(
     email_id: UUID,
     response: Response,
     identity: EmailReader,
     database: DatabaseSession,
-) -> ApiSuccess[EmailStatusData]:
+) -> ApiSuccess[EmailReadStatusData]:
     email = await get_owned_email(database, identity, email_id)
     response.headers["Cache-Control"] = "no-store"
     return ApiSuccess(
         code=ResponseCode.EMAIL_FOUND,
         message="Email retrieved.",
-        data=EmailStatusData.from_email(email),
+        data=EmailReadStatusData.from_email(email),
     )
 
 
@@ -359,6 +433,7 @@ async def cancel_email(
         raise HTTPException(status_code=409, detail="Email can no longer be cancelled")
     data = EmailStatusData.from_email(email)
     await database.commit()
+    log_event("email_cancelled", email_id=str(email_id))
     return ApiSuccess(code=ResponseCode.EMAIL_UPDATED, message="Email cancelled.", data=data)
 
 
@@ -376,4 +451,5 @@ async def retry_email(
         )
     data = EmailStatusData.from_email(email)
     await database.commit()
+    log_event("email_retry_requested", email_id=str(email_id))
     return ApiSuccess(code=ResponseCode.EMAIL_UPDATED, message="Email retry requested.", data=data)

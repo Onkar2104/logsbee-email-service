@@ -18,6 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.delivery_failures import DeliveryFailure
 from app.database.base import Base
 
 
@@ -44,7 +45,20 @@ class EmailStatus(StrEnum):
 PENDING_EMAIL_STATUSES = (EmailStatus.QUEUED, EmailStatus.SCHEDULED, EmailStatus.RETRYING)
 
 
-class QueuedEmail(Base):
+class EmailFailureColumns:
+    """Bounded diagnostics without messages, credentials, or raw transport data."""
+
+    failure_code: Mapped[str | None] = mapped_column(String(40))
+    failure_http_status: Mapped[int | None] = mapped_column(SmallInteger)
+    failure_provider_code: Mapped[str | None] = mapped_column(String(40))
+
+    def set_failure(self, failure: DeliveryFailure | None) -> None:
+        self.failure_code = failure.code.value if failure else None
+        self.failure_http_status = failure.http_status if failure else None
+        self.failure_provider_code = failure.provider_code if failure else None
+
+
+class QueuedEmail(EmailFailureColumns, Base):
     """Delivery state and encrypted content for one email submission."""
 
     __tablename__ = "queued_emails"
@@ -103,7 +117,7 @@ class QueuedEmail(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class EmailAttempt(Base):
+class EmailAttempt(EmailFailureColumns, Base):
     """One external delivery attempt and its observed result."""
 
     __tablename__ = "email_attempts"

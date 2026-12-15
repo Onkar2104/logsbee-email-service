@@ -3,8 +3,10 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import StrEnum
 from uuid import UUID
+
+from app.core.delivery_failures import DeliveryFailure, EmailFailureCode
+from app.core.delivery_failures import ProviderFailureKind as ProviderFailureKind
 
 
 @dataclass(frozen=True)
@@ -43,21 +45,23 @@ class EmailDeliveryResult:
     provider_message_id: str | None
 
 
-class ProviderFailureKind(StrEnum):
-    """Delivery failure classification used by retries and safe failover."""
-
-    PERMANENT = "permanent"
-    RETRYABLE = "retryable"
-    AMBIGUOUS = "ambiguous"
-    EXPIRED = "expired"
-
-
 class EmailProviderError(RuntimeError):
     """Normalized provider error that preserves delivery ambiguity."""
 
-    def __init__(self, message: str, kind: ProviderFailureKind) -> None:
+    def __init__(
+        self,
+        message: str,
+        kind: ProviderFailureKind,
+        *,
+        code: EmailFailureCode | None = None,
+        http_status: int | None = None,
+        provider_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.kind = kind
+        self.failure = DeliveryFailure(
+            kind, code or DeliveryFailure.from_kind(kind).code, http_status, provider_code
+        )
 
 
 class EmailProvider(ABC):

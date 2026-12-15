@@ -84,8 +84,19 @@ logger = logging.getLogger("logsbee_email")
 logger.setLevel(logging.INFO)
 
 
-def log_event(event: str, **fields: str | int | float) -> None:
-    logger.info(json.dumps({"timestamp": datetime.now(UTC).isoformat(), "event": event, **fields}))
+def log_event(event: str, level: int = logging.INFO, /, **fields: str | int | float) -> None:
+    if logger.isEnabledFor(level):
+        logger.log(
+            level,
+            json.dumps(
+                {
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "level": logging.getLevelName(level),
+                    "event": event,
+                    **fields,
+                }
+            ),
+        )
 
 
 class RequestObservability:

@@ -1,19 +1,49 @@
 """Verify caller-specific templates and receipt attachment constraints."""
 
+import json
 from base64 import b64encode
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from jinja2 import TemplateError
 from pydantic import ValidationError
 
+from app.api import emails
 from app.api.emails import EmailRequest, build_submission
 from app.models.email_queue import EmailPriority
 from app.services.email_queue import EMAIL_CONTENT
 from app.services.service_authentication import ServiceIdentity
 
 RECEIPT_PDF = b"%PDF-1.4\nsynthetic receipt"
+
+
+def test_template_renderer_failure_excludes_request_and_exception_data(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    private_value = "private@example.com 731729 private-token"
+
+    def fail(*args: object) -> None:
+        raise TemplateError(private_value)
+
+    request = EmailRequest.model_validate(
+        {
+            "idempotency_key": "isolated-template-failure",
+            "recipient": "private@example.com",
+            "template_name": "registration_otp",
+            "variables": {"code": "731729", "expires_in_minutes": 5},
+            "expires_at": datetime.now(UTC) + timedelta(minutes=4),
+        }
+    )
+    monkeypatch.setattr(emails, "render_template", fail)
+    with pytest.raises(HTTPException) as result:
+        build_submission(request, service_identity("logsbee"))
+    assert result.value.status_code == 500
+    [record] = [record for record in caplog.records if record.name == "logsbee_email"]
+    assert json.loads(record.getMessage())["failure_code"] == "template_rendering_failed"
+    for sensitive in private_value.split():
+        assert sensitive not in caplog.text and sensitive not in result.value.detail
 
 
 def service_identity(product: str) -> ServiceIdentity:

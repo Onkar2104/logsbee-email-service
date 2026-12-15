@@ -2,6 +2,7 @@
 
 import httpx
 
+from app.core.delivery_failures import safe_provider_code
 from app.providers.base import EmailContent, EmailDeliveryResult
 from app.providers.http_provider import HttpEmailProvider
 
@@ -11,6 +12,23 @@ class MailjetProvider(HttpEmailProvider):
 
     provider_name = "mailjet"
     endpoint = "https://api.mailjet.com/v3.1/send"
+    error_code_field = "ErrorCode"
+
+    def find_error_code(self, payload: object) -> str | None:
+        code = super().find_error_code(payload)
+        if code is not None or not isinstance(payload, dict):
+            return code
+        messages = payload.get("Messages")
+        # This adapter always submits one message.
+        if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+            errors = messages[0].get("Errors")
+            if isinstance(errors, list):
+                for error in errors[:8]:
+                    if isinstance(error, dict) and (
+                        code := safe_provider_code(error.get("ErrorCode"))
+                    ):
+                        return code
+        return None
 
     def __init__(
         self,

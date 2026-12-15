@@ -7,6 +7,7 @@ from base64 import b64decode
 from email.message import EmailMessage
 from threading import Lock
 
+from app.core.delivery_failures import EmailFailureCode
 from app.core.observability import log_event
 from app.providers.base import (
     EmailContent,
@@ -79,18 +80,34 @@ class SmtpProvider(EmailProvider):
                 and all(400 <= reply[0] < 500 for reply in error.recipients.values())
                 else ProviderFailureKind.PERMANENT
             )
-            raise EmailProviderError("SMTP rejected recipients", failure_kind) from None
+            codes = {reply[0] for reply in error.recipients.values()}
+            raise EmailProviderError(
+                "SMTP rejected recipients",
+                failure_kind,
+                code=EmailFailureCode.PROVIDER_RECIPIENT_REJECTED,
+                provider_code=str(codes.pop()) if len(codes) == 1 else None,
+            ) from None
         except smtplib.SMTPResponseException as error:
             failure_kind = (
                 ProviderFailureKind.RETRYABLE
                 if 400 <= error.smtp_code < 500
                 else ProviderFailureKind.PERMANENT
             )
-            raise EmailProviderError("SMTP server rejected the message", failure_kind) from error
+            raise EmailProviderError(
+                "SMTP server rejected the message",
+                failure_kind,
+                code=EmailFailureCode.PROVIDER_SMTP_ERROR,
+                provider_code=str(error.smtp_code),
+            ) from error
         except (smtplib.SMTPException, OSError) as error:
             raise EmailProviderError(
                 "SMTP connection ended without a delivery result; outcome is ambiguous",
                 ProviderFailureKind.AMBIGUOUS,
+                code=(
+                    EmailFailureCode.PROVIDER_TIMEOUT
+                    if isinstance(error, TimeoutError)
+                    else EmailFailureCode.PROVIDER_NETWORK_ERROR
+                ),
             ) from error
         return EmailDeliveryResult(provider_name=self.provider_name, provider_message_id=None)
 
@@ -155,16 +172,33 @@ class SmtpProvider(EmailProvider):
         """Classify a failure before SMTP message submission can begin."""
         details: dict[str, str | int] = {"stage": stage, "error_type": type(error).__name__}
         kind = ProviderFailureKind.RETRYABLE
-        if isinstance(error, smtplib.SMTPResponseException):
+        code = EmailFailureCode.PROVIDER_NETWORK_ERROR
+        if isinstance(error, TimeoutError):
+            code = EmailFailureCode.PROVIDER_TIMEOUT
+        elif isinstance(error, smtplib.SMTPResponseException):
             details["smtp_code"] = error.smtp_code
+            code = (
+                EmailFailureCode.PROVIDER_AUTHENTICATION_FAILED
+                if stage == "authentication"
+                else EmailFailureCode.PROVIDER_SMTP_ERROR
+            )
             if not 400 <= error.smtp_code < 500:
                 kind = ProviderFailureKind.PERMANENT
         elif isinstance(
             error, (ssl.SSLCertVerificationError, smtplib.SMTPNotSupportedError, UnicodeEncodeError)
         ):
             kind = ProviderFailureKind.PERMANENT
+            if stage == "authentication":
+                code = EmailFailureCode.PROVIDER_AUTHENTICATION_FAILED
         log_event("smtp_setup_failed", failure_kind=kind.value, **details)
-        return EmailProviderError(f"SMTP setup failed during {stage}", kind)
+        return EmailProviderError(
+            f"SMTP setup failed during {stage}",
+            kind,
+            code=code,
+            provider_code=str(error.smtp_code)
+            if isinstance(error, smtplib.SMTPResponseException)
+            else None,
+        )
 
     async def close(self) -> None:
         with self._pool_lock:
