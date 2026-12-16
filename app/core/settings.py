@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     email_failover_providers: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["mailjet", "brevo", "resend"]
     )
+    email_embedded_worker_enabled: bool = False
     email_worker_concurrency: int = Field(default=5, ge=1, le=100)
     email_worker_poll_seconds: float = Field(default=1.0, ge=0.05, le=60)
     email_worker_lease_seconds: float = Field(default=90.0, ge=3, le=3600)
@@ -170,6 +171,7 @@ def get_settings() -> Settings:
             ),
             email_provider="mock",
             email_failover_enabled=False,
+            email_embedded_worker_enabled=False,
         )
     if environment not in {"development", "production"}:
         raise ValueError("APP_ENVIRONMENT must be development, test, or production")

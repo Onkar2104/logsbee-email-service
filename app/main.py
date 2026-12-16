@@ -16,23 +16,45 @@ from app.api.provider_webhooks import router as webhook_router
 from app.api.providers import router as provider_router
 from app.api.templates import router as template_router
 from app.core.errors import handle_database_error, handle_http_error, handle_validation_error
-from app.core.observability import RequestObservability, logger
+from app.core.observability import RequestObservability, log_event, logger
 from app.core.request_limits import RequestBodyLimit
-from app.core.settings import get_settings
+from app.core.settings import Settings, get_settings
+from app.database.session import engine, session_factory
+from app.workers.embedded import run_embedded_worker
 
 
 @asynccontextmanager
 async def api_lifespan(application: FastAPI) -> AsyncIterator[None]:
-    if logger.hasHandlers():
-        yield
-        return
-    handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(message)s"))
-    logger.addHandler(handler)
+    # Existing log handlers must not bypass the rest of the ASGI lifecycle.
+    handler = None
+    if not logger.hasHandlers():
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.addHandler(handler)
     try:
-        yield
+        settings: Settings = application.state.settings
+        if not settings.email_embedded_worker_enabled:
+            yield
+            return
+        started = False
+        try:
+            async with run_embedded_worker(settings, session_factory) as runtime:
+                started = True
+                application.state.embedded_worker = runtime
+                try:
+                    yield
+                finally:
+                    application.state.embedded_worker = None
+        finally:
+            # The API owns the shared pool; dispose it only after the worker is joined.
+            if started:
+                try:
+                    await engine.dispose()
+                except Exception:
+                    log_event("email_api_database_pool_close_failed", logging.WARNING)
     finally:
-        logger.removeHandler(handler)
+        if handler is not None:
+            logger.removeHandler(handler)
 
 
 def create_app() -> FastAPI:
@@ -45,6 +67,8 @@ def create_app() -> FastAPI:
         description="Durable, authenticated email delivery API for LogsBee products.",
         lifespan=api_lifespan,
     )
+    application.state.settings = settings
+    application.state.embedded_worker = None
     application.include_router(health_router)
     application.include_router(template_router)
     application.include_router(email_router)
