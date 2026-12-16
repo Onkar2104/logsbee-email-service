@@ -312,6 +312,34 @@ Local development and hosted CI are verified. Production deployment and product 
 - Verify live HTTPS webhooks and revisit unmet concurrent-load performance targets.
 - Brevo and Resend live tests remain deferred; their adapters have local test coverage.
 
+### Render private PostgreSQL TLS
+
+Production defaults to `sslmode=verify-full` and `DATABASE_ALLOW_RENDER_PRIVATE_TLS=false`.
+Render's [internal PostgreSQL connections](https://render.com/docs/postgresql-creating-connecting#ssl-modes-for-internal-connections)
+use self-signed certificates, so `verify-full` is not supported on that endpoint.
+For an API, worker and database in the same Render account and region, explicitly opt in
+using the database's **Internal Database URL**. In the Render secret environment for both
+services (and the migration process), set:
+
+```dotenv
+APP_ENVIRONMENT=production
+DATABASE_ALLOW_RENDER_PRIVATE_TLS=true
+DATABASE_URL=postgresql+psycopg://<role>:<encoded-password>@<internal-dpg-host>:5432/logsbee_email?sslmode=require
+```
+
+Use the actual short `dpg-...-a`-style hostname from Render, not the public FQDN or an IP.
+Keep only the `sslmode=require` query option; remove `sslrootcert=system` and unset
+`PGHOSTADDR`, `PGSERVICE`, `PGSSLROOTCERT` and any non-default `PGPORT` override.
+This exception requires TLS and does not permit plaintext fallback, but it does **not**
+authenticate the database server certificate. The hostname check prevents accidental use of
+the public endpoint; it does not prove that DNS or the network is trusted. Keep the database
+private and enable this exception only in the intended Render private network.
+
+For external connections or any other database host, retain the default flag `false` and
+`sslmode=verify-full` with a trusted CA. Never use the private exception to troubleshoot a
+public endpoint. No schema change is needed for the TLS setting itself; use the existing
+migration and health-check procedures.
+
 ---
 
 <div align="center">LogsBee Email Service · Built for LogsBee products</div>
