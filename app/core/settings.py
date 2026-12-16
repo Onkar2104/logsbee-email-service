@@ -1,5 +1,6 @@
 """Validated application settings loaded from environment variables."""
 
+import re
 from functools import lru_cache
 from os import environ
 from typing import Annotated
@@ -24,6 +25,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     performance_timing_enabled: bool = False
     database_url: str = "postgresql+psycopg://127.0.0.1:5432/logsbee_email"
+    database_allow_render_private_tls: bool = False
     email_provider: str = "smtp"
     email_provider_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
     email_provider_rate_limit_per_second: float = Field(default=5.0, gt=0, le=1000.0)
@@ -111,9 +113,28 @@ class Settings(BaseSettings):
             url.drivername != "postgresql+psycopg"
             or url.database != "logsbee_email"
             or not url.host
-            or url.query.get("sslmode") != "verify-full"
         ):
             raise ValueError("Production requires the logsbee_email database with verified TLS")
+        if url.query.get("sslmode") != "verify-full":
+            # Render's internal Postgres endpoint uses self-signed certificates. Require
+            # explicit opt-in and constrain the exception to the short internal hostname.
+            # Only accept sslmode itself: libpq query options can override host/db routing
+            # or require an incompatible certificate store.
+            if not (
+                self.database_allow_render_private_tls
+                and re.fullmatch(r"dpg-[a-z0-9]+-[a-z0-9]+", url.host)
+                and url.port in (None, 5432)
+                and url.query == {"sslmode": "require"}
+                and not any(
+                    environ.get(name) for name in ("PGHOSTADDR", "PGSERVICE", "PGSSLROOTCERT")
+                )
+                and environ.get("PGPORT", "5432") == "5432"
+            ):
+                raise ValueError(
+                    "Production requires sslmode=verify-full unless "
+                    "DATABASE_ALLOW_RENDER_PRIVATE_TLS is enabled with a Render internal "
+                    "database URL using only sslmode=require and no libpq routing or CA overrides"
+                )
         providers = {self.email_provider}
         if self.email_failover_enabled:
             providers.update(self.email_failover_providers)
