@@ -1,19 +1,22 @@
-"""Process queued emails in a separate process with no HTTP listener."""
+"""Process queued emails independently of the HTTP request path."""
 
 import asyncio
 import logging
 import re
 import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from logging.handlers import QueueHandler, QueueListener
 from queue import SimpleQueue
-from time import perf_counter
+from time import monotonic, perf_counter
 from uuid import uuid4
 
 from psycopg import AsyncConnection, Error
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.delivery_failures import DeliveryFailure, EmailFailureCode
 from app.core.event_loop import create_event_loop
@@ -55,6 +58,7 @@ class EmailWorker:
         self.stopping = asyncio.Event()
         self.wake = asyncio.Event()
         self.unavailable_operations: set[str] = set()
+        self.last_heartbeat: float | None = None
 
     def stop(self) -> None:
         if not self.stopping.is_set():
@@ -88,6 +92,33 @@ class EmailWorker:
             duration_seconds=round(perf_counter() - started, 6),
         )
 
+    def is_ready(self) -> bool:
+        """Report recent successful queue maintenance, not merely task creation."""
+        freshness = max(
+            30.0,
+            3 * self.settings.email_worker_heartbeat_seconds,
+            3 * self.settings.email_worker_poll_seconds,
+        )
+        return (
+            not self.stopping.is_set()
+            and self.last_heartbeat is not None
+            and monotonic() - self.last_heartbeat <= freshness
+            and not {"maintain", "claim"}.intersection(self.unavailable_operations)
+        )
+
+    async def close(self) -> None:
+        """Close every provider, even if an individual provider cleanup fails."""
+        for provider in self.providers:
+            try:
+                await provider.close()
+            except Exception:
+                log_event(
+                    "email_worker_provider_close_failed",
+                    logging.WARNING,
+                    worker_id=str(self.worker_id),
+                    provider=provider.provider_name,
+                )
+
     async def listen(self) -> None:
         url = make_url(self.settings.database_url).set(drivername="postgresql")
         connection_url = url.render_as_string(hide_password=False)
@@ -117,6 +148,7 @@ class EmailWorker:
                     await self.queue.heartbeat(
                         self.worker_id, self.settings.email_worker_concurrency
                     )
+                    self.last_heartbeat = monotonic()
                     next_heartbeat = loop.time() + self.settings.email_worker_heartbeat_seconds
                 self.unavailable_operations.discard("maintain")
             except SQLAlchemyError:
@@ -294,29 +326,56 @@ async def wait_for_event(event: asyncio.Event, timeout: float) -> bool:
     return True
 
 
-async def main() -> None:
-    from app.database.session import engine, session_factory
-
-    settings = get_settings()
+def create_worker(settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> EmailWorker:
+    """Construct the same worker for either deployment mode using its owner's pool."""
     encryption = PayloadEncryption.from_settings(settings)
     retry_policy = RetryPolicy(
         settings.email_max_retries,
         settings.email_retry_initial_seconds,
         settings.email_retry_max_seconds,
     )
-    queue = EmailQueue(
-        session_factory, encryption, retry_policy, settings.email_worker_lease_seconds
-    )
+    queue = EmailQueue(sessions, encryption, retry_policy, settings.email_worker_lease_seconds)
     provider, *backups = create_email_providers(settings)
-    worker = EmailWorker(settings, queue, provider, tuple(backups))
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, lambda *_: loop.call_soon_threadsafe(worker.stop))
+    return EmailWorker(settings, queue, provider, tuple(backups))
+
+
+@contextmanager
+def worker_transport_log_guard() -> Iterator[None]:
+    """Keep sensitive transport diagnostics out of both deployment modes' logs."""
+    transports = [
+        logging.getLogger(name) for name in ("httpx", "httpcore", "psycopg", "sqlalchemy")
+    ]
+    previous_levels = [transport.level for transport in transports]
     try:
-        await worker.run()
+        for transport in transports:
+            transport.setLevel(logging.CRITICAL + 1)
+        yield
     finally:
-        for configured in worker.providers:
-            await configured.close()
+        for transport, level in zip(transports, previous_levels, strict=True):
+            transport.setLevel(level)
+
+
+async def main() -> None:
+    from app.database.session import engine, session_factory
+
+    settings = get_settings()
+    if settings.email_embedded_worker_enabled:
+        log_event(
+            "email_worker_configuration_conflict",
+            logging.ERROR,
+            detail="Disable EMAIL_EMBEDDED_WORKER_ENABLED before starting a dedicated worker.",
+        )
+        raise RuntimeError("Dedicated worker cannot run in embedded mode")
+    try:
+        worker = create_worker(settings, session_factory)
+        try:
+            loop = asyncio.get_running_loop()
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(signum, lambda *_: loop.call_soon_threadsafe(worker.stop))
+            await worker.run()
+        finally:
+            await worker.close()
+    finally:
         await engine.dispose()
 
 
@@ -332,10 +391,8 @@ def run_worker() -> None:
     listener.start()
     try:
         logger.setLevel(get_settings().log_level)
-        # Transport debug output can contain response headers or driver diagnostics.
-        for name in ("httpx", "httpcore", "psycopg", "sqlalchemy"):
-            logging.getLogger(name).setLevel(logging.CRITICAL + 1)
-        asyncio.run(main(), loop_factory=create_event_loop)
+        with worker_transport_log_guard():
+            asyncio.run(main(), loop_factory=create_event_loop)
     except Exception:
         log_event(
             "email_worker_failed",

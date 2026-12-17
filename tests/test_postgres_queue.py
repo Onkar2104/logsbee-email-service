@@ -35,7 +35,7 @@ from app.api.emails import EmailReadStatusData, get_email_queue
 from app.core.delivery_failures import EmailFailureCode
 from app.core.errors import ApiSuccess
 from app.core.payload_encryption import PayloadEncryption
-from app.core.settings import get_settings
+from app.core.settings import Settings, get_settings
 from app.database.local_database import load_local_database_url
 from app.database.session import get_database_session
 from app.jobs.email_maintenance import MAINTENANCE_LOCK, EmailMaintenance
@@ -153,6 +153,61 @@ async def submit(queue: EmailQueue, submission: EmailSubmission) -> UUID:
         email = await queue.submit(session, submission)
         assert email.payload is not None and b"A synthetic email" not in email.payload
         return email.id
+
+
+async def test_embedded_api_processes_encrypted_queue_and_reports_ready(
+    monkeypatch: pytest.MonkeyPatch,
+    queue: EmailQueue,
+    submission: EmailSubmission,
+    test_schema: tuple[URL, str],
+) -> None:
+    import app.main as api_main
+
+    url, schema = test_schema
+    settings = Settings(
+        _env_file=None,
+        app_environment="test",
+        database_url=url.update_query_dict(
+            {"options": f"-c search_path={schema}"}
+        ).render_as_string(hide_password=False),
+        email_provider="mock",
+        email_encryption_key=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        email_embedded_worker_enabled=True,
+        email_worker_concurrency=2,
+        email_worker_poll_seconds=0.05,
+        email_worker_heartbeat_seconds=1,
+    )
+    monkeypatch.setattr(api_main, "get_settings", lambda: settings)
+    monkeypatch.setattr(api_main, "session_factory", queue.sessions)
+    monkeypatch.setattr(api_main, "engine", queue.sessions.kw["bind"])
+    application = api_main.create_app()
+
+    async def isolated_database_session() -> AsyncIterator[AsyncSession]:
+        async with queue.sessions() as session:
+            yield session
+
+    application.dependency_overrides[get_database_session] = isolated_database_session
+    async with application.router.lifespan_context(application):
+        runtime = application.state.embedded_worker
+        assert runtime.worker.queue.sessions is queue.sessions
+        email_id = await submit(runtime.worker.queue, submission)
+        async with AsyncClient(
+            transport=ASGITransport(app=application), base_url="http://test"
+        ) as client:
+            async with asyncio.timeout(10):
+                while True:
+                    async with queue.sessions() as session:
+                        email = await session.get(QueuedEmail, email_id)
+                        if (
+                            email is not None
+                            and email.status == EmailStatus.ACCEPTED
+                            and (await client.get("/ready")).status_code == 200
+                        ):
+                            assert email.payload is None
+                            break
+                    await asyncio.sleep(0.05)
+    assert runtime.task.done()
+    assert application.state.embedded_worker is None
 
 
 async def test_failure_metadata_migration_preserves_existing_email_and_attempt(
