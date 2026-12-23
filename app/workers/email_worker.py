@@ -278,8 +278,6 @@ class EmailWorker:
         self, recipients: tuple[str, ...], provider: EmailProvider
     ) -> str | None:
         domains = self.settings.email_allowed_recipient_domains
-        if self.settings.app_environment == "development" and provider.provider_name != "mock":
-            domains = domains or ["example.test"]
         if not domains:
             return None
         return next(
